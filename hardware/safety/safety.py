@@ -39,7 +39,7 @@ def check(robot, learn=None):
 
 
 def _monitor_dead():
-    return _thread is not None and not _thread.is_alive() and not _stop.is_set()
+    return _thread is None or not _thread.is_alive() or _stop.is_set()
 
 
 def command_allowed(robot, linear):
@@ -87,7 +87,18 @@ def _monitor(robot):
         # One failed tick (e.g. a transient GPIO error while halting) must not
         # kill the monitor; the halt is retried on the next tick.
         try:
-            edge = check(robot)
+            learn = _idle_for_learning(robot)
+            # Publish the verdict and halt under the same lock as the final wheel write.
+            with robot.owner.lock:
+                try:
+                    edge = check(robot, learn=learn and not (robot.motion.left or robot.motion.right))
+                except Exception:
+                    _edge.reset()
+                    if robot.motion.linear > 0:
+                        enforce(robot)
+                    raise
+                if robot.motion.linear > 0:
+                    enforce(robot)
             signature = (edge.get("ready"), edge.get("danger"), edge.get("reason"))
             if signature != _last_edge_signature:
                 print(
@@ -96,8 +107,6 @@ def _monitor(robot):
                     flush=True,
                 )
                 _last_edge_signature = signature
-            if edge.get("enabled", True) and robot.motion.linear > 0 and (edge.get("danger") or not edge.get("ready")):
-                enforce(robot, robot.motion.linear)
             last_error = None
         except Exception as exc:
             if repr(exc) != last_error:

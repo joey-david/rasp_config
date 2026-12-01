@@ -259,8 +259,11 @@ class RobotAPI:
         return self.camera.snapshot()
 
     def apply_camera_settings(self, **settings):
-        out = self.camera.apply_settings(**settings)
-        reset_safety()
+        with self.owner.lock:
+            out = self.camera.apply_settings(**settings)
+            reset_safety()
+            if self.motion.linear > 0:
+                self._safety_stop()
         self._status_at = 0.0
         print("[level0] camera settings changed; edge baseline reset", flush=True)
         return out

@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 import numpy as np
 
+from hardware.ownership import MotionOwner
 from hardware.safety.danger import EdgeDetector
 from mischief_common.nms import nms
 from perception.receiver import DetectionReceiver
@@ -107,7 +108,7 @@ class SafetyMonitorTests(unittest.TestCase):
     @staticmethod
     def _robot(camera):
         motion = type("Motion", (), {"left": 0, "right": 0, "linear": 0, "stop": lambda self: None})()
-        return type("Robot", (), {"motion": motion, "camera": camera, "control": {}})()
+        return type("Robot", (), {"motion": motion, "owner": MotionOwner(), "camera": camera, "control": {}})()
 
     def test_monitor_survives_a_failing_tick(self):
         from hardware.safety import safety
@@ -140,6 +141,39 @@ class SafetyMonitorTests(unittest.TestCase):
         self.assertFalse(safety.command_allowed(robot, 30))
         self.assertEqual(safety.status()["last_veto"], "safety monitor stopped")
         self.assertTrue(safety.command_allowed(robot, -30))
+
+    def test_command_waiting_for_new_edge_verdict_cannot_apply_forward(self):
+        from hardware.safety import safety
+
+        robot = self._robot(None)
+        evaluating, release = threading.Event(), threading.Event()
+        allowed = []
+
+        def detect(*args, **kwargs):
+            evaluating.set()
+            release.wait(2)
+            verdict = {"ready": True, "danger": True, "reason": "edge ahead", "frame_at": time.time()}
+            safety._edge.last = verdict
+            return verdict
+
+        def command():
+            with robot.owner.lock:
+                allowed.append(safety.command_allowed(robot, 35))
+
+        with patch.object(safety, "check", side_effect=detect):
+            safety.start(robot)
+            try:
+                self.assertTrue(evaluating.wait(1))
+                self.assertFalse(robot.owner.lock.acquire(blocking=False))
+                worker = threading.Thread(target=command)
+                worker.start()
+                release.set()
+                worker.join(1)
+                self.assertEqual(allowed, [False])
+            finally:
+                release.set()
+                safety.stop()
+                safety._thread.join(1)
 
     def test_baseline_not_learned_while_a_skill_is_active(self):
         from hardware.safety import safety
