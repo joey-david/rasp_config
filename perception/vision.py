@@ -27,7 +27,7 @@ def select_target(detections, target=None, last_cx=0.5, continuity_weight=0.35):
     target = target.lower().strip() if target else ""
     for det in detections or []:
         box = det.get("box") or []
-        if len(box) != 4:
+        if det.get("ambiguous") or len(box) != 4:
             continue
         if target and det.get("label", "").lower().strip() != target:
             continue
@@ -157,9 +157,13 @@ def capture_detect_all(robot, timeout=2.0, detect_url=DETECT_URL):
     return frame, detections, meta
 
 
-def detect_target(robot, target_label, last_cx=0.5, timeout=0.45, detect_url=DETECT_URL):
+def detect_target(robot, target_label, last_cx=0.5, timeout=0.45, detect_url=DETECT_URL, track_id=None):
     detections, meta = detect(robot, target_label, timeout, detect_url)
-    return select_target(detections, target_label, last_cx), meta
+    candidates = [d for d in detections if not d.get("ambiguous") and
+                  (track_id is None or d.get("track_id") == str(track_id))]
+    if detections and not candidates:
+        meta = {**meta, "error": "target identity uncertain"}
+    return select_target(candidates, target_label, last_cx), meta
 
 
 def detect_target_maximum(robot, target_label, last_cx=0.5, timeout=12.0, detect_url=DETECT_URL, imgsz=MAX_DETECT_IMGSZ):
@@ -182,18 +186,22 @@ def detect_target_samples(
 ):
     """Localize a target from independent fresh frames and return median cx."""
     found, metadata = [], []
+    track_id = None
     detector = detect_target_maximum if maximum else detect_target
     with _INFERENCE_LOCK:
         for _ in range(max(1, int(attempts))):
             try:
                 det, meta = detector(robot, target_label, last_cx, timeout)
+                if det and track_id is not None and det.get("track_id") != track_id:
+                    det, meta = None, {**meta, "error": "target identity changed"}
             except Exception as exc:
                 det, meta = None, {"error": str(exc)}
             metadata.append(meta)
             if det:
+                track_id = det.get("track_id")
                 found.append(({**det, **box_metrics(det["box"])}, meta))
                 last_cx = box_center_x(det["box"])
-    if not found:
+    if not found or det is None:
         errors = [m.get("error") for m in metadata if m.get("error")]
         return None, {
             "attempts": len(metadata),
@@ -221,14 +229,16 @@ def detect_pair_samples(robot, source_label, destination_label, attempts=3, time
             except Exception as exc:
                 detections, meta = [], {"error": str(exc)}
             metadata.append(meta)
-            source = select_target(detections, source_label)
-            destination = select_target(detections, destination_label)
+            sources = [d for d in detections if d.get("label") == source_label]
+            destinations = [d for d in detections if d.get("label") == destination_label]
+            source = select_target(sources, source_label) if len(sources) == 1 else None
+            destination = select_target(destinations, destination_label) if len(destinations) == 1 else None
             if source and destination:
                 pairs.append((
                     {**source, **box_metrics(source["box"])},
                     {**destination, **box_metrics(destination["box"])}, meta,
                 ))
-    if not pairs:
+    if not pairs or source is None or destination is None:
         return None, None, {
             "attempts": len(metadata),
             "confirmations": 0,

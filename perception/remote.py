@@ -46,7 +46,6 @@ class RemotePerception:
         )
         return {
             "detections": current,
-            "tracks": [],
             "last_seen": self.receiver.sightings(now),
             "age": age,
             "fresh": self.is_fresh(),
@@ -56,5 +55,5 @@ class RemotePerception:
             "backend": "remote-pc",
             "source": self.receiver.last_packet.get("source", "pc"),
             "model": self.receiver.last_packet.get("model"),
-            "tracker": {"backend": "disabled", "active": 0},
+            "tracker": {"backend": "box-overlap", "active": sum(d.get("track_id") is not None for d in current if d["fresh"])},
         }

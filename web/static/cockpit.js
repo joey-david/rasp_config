@@ -176,7 +176,6 @@ function drawOverlay(s){
   if(!["idle", "manual"].includes(s.control?.mode || "idle")) return;
 
   const p = s.perception || {};
-  const tracks = p.tracks || [];
   const det = p.detections || [];
 
   ctx.lineWidth = 3;
@@ -188,10 +187,7 @@ function drawOverlay(s){
       d => `${d.label} pc ${Math.round((d.score || 0) * 100)}%`);
   }
 
-  for(const t of tracks){
-    drawBox(t, {stroke:"#22d3ee", fill:"#061a1ddd", text:"#cffafe", width:3},
-      d => `${d.label} track q${Math.round((d.quality || 0) * 100)} ${d.age?.toFixed?.(1) ?? "?"}s`);
-  }
+
 }
 
 function paintHud(s){

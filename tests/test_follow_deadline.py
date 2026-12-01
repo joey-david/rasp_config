@@ -19,11 +19,11 @@ class FollowDeadlineTests(TestCase):
         robot.movement.stop.assert_called()
 
     def test_late_detection_cannot_advance(self):
-        self.run_cycle(lambda *_: ({"box": [.4, .2, .6, .5]}, {}), [0, .6, .6])
+        self.run_cycle(lambda *_, **_kw: ({"box": [.4, .2, .6, .5]}, {}), [0, .6, .6])
         self.assertEqual(follow.status()["error"], "detection deadline exceeded")
 
     def test_stop_during_inference_discards_reply(self):
-        def detect(*_):
+        def detect(*_, **_kw):
             follow.stop_follow()
             return {"box": [.4, .2, .6, .5]}, {}
 

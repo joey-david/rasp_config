@@ -17,7 +17,7 @@
 - [x] Follow and lock-on issued wrong-side turns after a detected center crossing (fixed in offline replay).
 - [x] Lock-on kept turning during inference (bounded pulses centered a person in a live 20-cycle test).
 - [ ] Follow can act on an old detection without checking its age at motor start.
-- [ ] Lock-on ignores the requested track ID and can switch between same-label targets.
+- [x] Lock-on honors a requested track ID. Follow and lock-on retain their chosen track through short gaps and suppress motion on ambiguous crossings (offline replay).
 - [x] Follow reports requested motion even when edge safety vetoes it (follow now reports `phase="blocked"` with zero linear/turn and the cockpit displays safety vetoes).
 - [ ] Pushing fails in practice. At close range the detector can lose the object before contact is confirmed.
 

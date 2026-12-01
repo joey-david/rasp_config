@@ -68,6 +68,7 @@ def follow(
         stop_height=TARGET_HEIGHT,
         **resolve_meta,
     )
+    track_id = None
     loop, cx = 0, 0.5
     steering = VisualTurnController(TURN_STOP_DEADBAND, alpha=0.72)
     try:
@@ -76,7 +77,7 @@ def follow(
                 loop += 1
                 started = time.monotonic()
                 try:
-                    det, meta = detect_target(robot, label, cx, detect_timeout)
+                    det, meta = detect_target(robot, label, cx, detect_timeout, track_id=track_id)
                 except Exception as e:
                     det, meta = None, {"error": str(e)}
                 meta = {"error": "", **(meta or {})}
@@ -104,6 +105,7 @@ def follow(
                     _stop.wait(max(0, period - (time.monotonic() - started)))
                     continue
 
+                track_id = det.get("track_id", track_id)
                 cx = box_center_x(det["box"])
                 raw_offset = cx - 0.5
                 offset, turn_allowed = steering.update(raw_offset)
@@ -148,6 +150,7 @@ def follow(
                     veto=veto,
                     cycle=loop,
                     seen=True,
+                    track_id=track_id,
                     box=det["box"],
                     score=det.get("score"),
                     cx=round(cx, 3),

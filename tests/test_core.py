@@ -188,6 +188,21 @@ class SafetyMonitorTests(unittest.TestCase):
 
 
 class SightingTests(unittest.TestCase):
+    def test_identity_survives_short_gap_but_ends_at_ambiguous_crossing(self):
+        receiver = DetectionReceiver()
+        def frame(t, *boxes):
+            return receiver.ingest({"captured_at": t, "detections": [
+                {"label": "person", "box": box} for box in boxes]})[1]
+        left, right = [0, .1, .4, .9], [.6, .1, 1, .9]
+        a, b = frame(20, left, right)
+        frame(20.1)
+        self.assertEqual(frame(20.2, left)[0]["track_id"], a["track_id"])
+        merged, = frame(20.3, [.2, .1, .8, .9])
+        self.assertTrue(merged["ambiguous"])
+        self.assertIsNone(merged["track_id"])
+        self.assertTrue({d["track_id"] for d in frame(20.4, left, right)}.isdisjoint(
+            {a["track_id"], b["track_id"]}))
+
     def test_sightings_preserve_ambiguity_and_expire_even_without_new_frames(self):
         receiver = DetectionReceiver()
         boxes = [[0, 0, .2, .4], [.6, .2, 1, .6]]

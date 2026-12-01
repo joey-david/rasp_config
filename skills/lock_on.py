@@ -58,7 +58,7 @@ def lock_on(
                 loop += 1
                 started = time.time()
                 try:
-                    det, meta = detect_target(robot, target_label, cx, detect_timeout)
+                    det, meta = detect_target(robot, target_label, cx, detect_timeout, track_id=track_id)
                 except Exception as e:
                     det, meta = None, {"error": str(e)}
                 if not det:
@@ -76,6 +76,7 @@ def lock_on(
                     }
                     _stop.wait(max(0, period - (time.time() - started)))
                     continue
+                track_id = det.get("track_id", track_id)
                 z = box_center_x(det["box"])
                 raw_err = z - 0.5
                 cx = z
@@ -103,6 +104,7 @@ def lock_on(
                     "target": target,
                     "label": target_label,
                     "seen": True,
+                    "track_id": track_id,
                     "box": det["box"],
                     "score": det.get("score"),
                     "cx": round(cx, 3),

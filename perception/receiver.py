@@ -3,16 +3,41 @@ import math
 import threading
 import time
 
-from mischief_common.object_geometry import box_metrics, clamp_box, num
+from mischief_common.object_geometry import box_metrics, clamp_box, iou, num
 
 
 class DetectionReceiver:
     def __init__(self):
         self.latest = []
         self._sightings = {}
+        self._tracks = {}
+        self._next_track_id = 1
         self.last_packet = {}
         self.received_at = 0.0
         self._lock = threading.RLock()
+
+    def _associate(self, detections, captured):
+        """Keep identity only for one-to-one overlaps within a one-second gap."""
+        previous = {key: det for key, det in self._tracks.items()
+                    if 0 <= captured - det["captured_at"] <= 1}
+        matches = [[key for key, old in previous.items()
+                    if old["label"] == det["label"] and iou(old["box"], det["box"]) > 0]
+                   for det in detections]
+        used = [key for group in matches for key in group]
+        self._tracks = previous.copy()
+        for det, keys in zip(detections, matches):
+            if len(keys) > 1 or any(used.count(key) > 1 for key in keys):
+                for key in keys:
+                    self._tracks.pop(key, None)
+                det.update(track_id=None, ambiguous=True)
+                continue
+            if keys:
+                key = keys[0]
+            else:
+                key = str(self._next_track_id)
+                self._next_track_id += 1
+            det.update(track_id=key, ambiguous=False)
+            self._tracks[key] = {"box": det["box"], "label": det["label"], "captured_at": captured}
 
     def ingest(self, payload):
         now = time.time()
@@ -48,6 +73,7 @@ class DetectionReceiver:
         with self._lock:
             captured = packet.get("captured_at") or now
             if captured >= (self.last_packet.get("captured_at") or 0):
+                self._associate(detections, captured)
                 self.latest = detections
                 self.last_packet = packet
                 self.received_at = now
