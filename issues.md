@@ -41,7 +41,7 @@
 - [ ] A forward-facing texture cue covers only part of the support surface. Reverse and pivot bypass the forward veto, and the chassis corners sweep outside the camera strip. Define allowed motion from observed support and measured stopping distance. Test corners, glare, shadows and low-texture surfaces on a restrained rig. If the required area remains unobservable, restrict tabletop motion or add a downward sensor.
 - [ ] The software watchdog uses wall time and shares the motor process. Use monotonic command expiry, reject nonfinite inputs at the motor boundary, and verify what the driver does if the process hangs or loses power. Require an independent motor timeout if the wheels can stay energized. See `hardware/motion.py`, `hardware/motors.py`.
 - [ ] A partial GPIO write can leave the driver active before Motion records the failed command. Disable standby on write failure, latch the fault and require an explicit re-arm. Inject backend failures on each wheel write and verify the enable line on hardware. See `Motors.drive` and `Motion.tank`.
-- [ ] HTTP and UDP accept motion on network listeners. Bind control to a trusted operator connection, authorize actuating routes, bound request sizes and separate read-only telemetry. Test rejected commands with a fake backend. See `web/web_interface.py`, `hardware/motion_udp.py`.
+- [x] SSH forwards the localhost control cockpit. LAN HTTP is read-only, UDP binds loopback, and the HTTP handler rejects foreign origins, invalid JSON and oversized commands before dispatch. See `tests/test_web_routes.py`.
 
 ### Next — one observation and one motion result
 

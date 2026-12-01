@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Thin web cockpit. No GPIO, no motor mapping, no movement math."""
+import ipaddress
 import json
 import mimetypes
 from pathlib import Path
@@ -202,10 +203,17 @@ def handle_skill_post(path, body):
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args): pass
 
-    def body(self):
-        n = int(self.headers.get("Content-Length", "0") or 0)
-        try: return json.loads(self.rfile.read(n).decode() or "{}")
-        except Exception: return {}
+    def accepts_control(self):
+        if not ipaddress.ip_address(self.client_address[0]).is_loopback:
+            return False
+        host = self.headers.get("Host", "")
+        try:
+            local_host = urlparse("//" + host)
+            origin = self.headers.get("Origin")
+            return (local_host.hostname in {"localhost", "127.0.0.1", "::1"}
+                    and (origin is None or origin == "http://" + host))
+        except ValueError:
+            return False
 
     def send(self, code, body, ctype="application/json; charset=utf-8", headers=None):
         if isinstance(body, (dict, list)): body = json.dumps(body).encode()
@@ -223,7 +231,20 @@ class Handler(BaseHTTPRequestHandler):
         return self.send(200, path.read_bytes(), ctype or mimetypes.guess_type(path.name)[0] or "application/octet-stream")
 
     def do_POST(self):
-        p, b = urlparse(self.path).path, self.body()
+        if not self.accepts_control():
+            return self.send(403, {"error": "Use the localhost cockpit through SSH to control the robot"})
+        if self.headers.get_content_type() != "application/json":
+            return self.send(415, {"error": "application/json required"})
+        try:
+            size = int(self.headers["Content-Length"])
+            if not 0 < size <= 16384:
+                return self.send(413, {"error": "expected a JSON object up to 16 KiB"})
+            b = json.loads(self.rfile.read(size))
+            if not isinstance(b, dict):
+                raise ValueError("expected an object")
+        except (ValueError, TypeError, RecursionError):
+            return self.send(400, {"error": "invalid command body"})
+        p = urlparse(self.path).path
         if p == "/motion/session":
             out = robot.arm_manual()
             return self.send(200 if out["ok"] else 409, out)

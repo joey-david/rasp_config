@@ -1,4 +1,6 @@
+import http.client
 import importlib.util
+import threading
 import sys
 import types
 import unittest
@@ -81,6 +83,41 @@ class WebRouteTests(unittest.TestCase):
     def setUp(self):
         self.robot = FakeRobot()
         self.web = load_web_interface(self.robot)
+
+    def test_control_boundary_precedes_dispatch(self):
+        handler = self.web.Handler
+        class Peer(handler):
+            address = "127.0.0.1"
+            def setup(self):
+                super().setup()
+                self.client_address = (self.address, self.client_address[1])
+
+        with self.web.RobotServer(("127.0.0.1", 0), Peer) as server:
+            thread = threading.Thread(target=server.serve_forever)
+            thread.start()
+            try:
+                for peer, host, origin, body, expected in [
+                    ("192.168.1.2", "localhost", None, b"{}", 403),
+                    ("127.0.0.1", "localhost", "http://example.test", b"{}", 403),
+                    ("127.0.0.1", "example.test", None, b"{}", 403),
+                    ("127.0.0.1", "localhost", None, b"[" , 400),
+                    ("127.0.0.1", "localhost", None, b" " * 16385, 413),
+                    ("127.0.0.1", "localhost", "http://localhost", b'{"target":"cup"}', 200),
+                ]:
+                    Peer.address = peer
+                    headers = {"Host": host, "Content-Type": "application/json"}
+                    if origin:
+                        headers["Origin"] = origin
+                    conn = http.client.HTTPConnection(*server.server_address, timeout=2)
+                    try:
+                        conn.request("POST", "/skill/go-to", body, headers)
+                        self.assertEqual(conn.getresponse().status, expected)
+                    finally:
+                        conn.close()
+                self.assertEqual(self.robot.calls, [("go_to", "cup")])
+            finally:
+                server.shutdown()
+                thread.join()
 
     def test_go_to_and_push_to_dispatch(self):
         self.assertEqual(self.web.handle_skill_post("/skill/go-to", {"target": "cup"})[0], 200)

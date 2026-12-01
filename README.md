@@ -127,10 +127,14 @@ View live coordinated logs:
 ssh rpi 'journalctl -fu mischief-bot.service'
 ```
 
-Open the cockpit:
+Open the control tunnel from the Mac, then visit the local address below. LAN clients can read telemetry. The Pi accepts HTTP commands from localhost and binds its UDP receiver to loopback.
+
+```sh
+ssh -N -L 127.0.0.1:8080:127.0.0.1:8080 rpi
+```
 
 ```text
-http://raspberrypi.local:8080/
+http://127.0.0.1:8080/
 ```
 
 The cockpit can run `find`, `follow`, `go_to`, `push`, `push_to`, emotes, and

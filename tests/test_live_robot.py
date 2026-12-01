@@ -15,7 +15,7 @@ LIVE = os.getenv("ROBOT_HARDWARE_TESTS") == "1"
 MOTION = os.getenv("ROBOT_MOTION_TESTS") == "1"
 FAULTS = os.getenv("ROBOT_FAULT_TESTS") == "1"
 CONTACT = os.getenv("ROBOT_CONTACT_TESTS") == "1"
-PI_URL = os.getenv("ROBOT_URL", "http://192.168.0.43:8080").rstrip("/")
+PI_URL = os.getenv("ROBOT_URL", "http://127.0.0.1:8080").rstrip("/")
 DETECTOR_URL = os.getenv("DETECTOR_URL", "http://127.0.0.1:8081").rstrip("/")
 PLANNER_URL = os.getenv("PLANNER_URL", "http://127.0.0.1:8090").rstrip("/")
 SSH_HOST = os.getenv("ROBOT_SSH_HOST", "rpi")

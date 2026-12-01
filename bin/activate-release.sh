@@ -56,7 +56,7 @@ rollback() {
 # Check privileges before disturbing the active service.
 as_root true
 if (( was_active )); then
-    curl -fsS --max-time 3 -d '{}' http://127.0.0.1:8080/skill/stop >/dev/null
+    curl -fsS --max-time 3 -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:8080/skill/stop >/dev/null
 fi
 trap rollback EXIT
 as_root systemctl stop "$service"

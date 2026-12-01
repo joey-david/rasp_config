@@ -9,7 +9,7 @@ UDP_MOTION_PORT = int(os.environ.get("MOTION_UDP_PORT", "8766"))
 
 
 class UDPMotionServer:
-    def __init__(self, robot, host="0.0.0.0", port=UDP_MOTION_PORT):
+    def __init__(self, robot, host="127.0.0.1", port=UDP_MOTION_PORT):
         self.robot = robot
         self.addr = (host, port)
         self._stop = threading.Event()
@@ -29,7 +29,9 @@ class UDPMotionServer:
     def _run(self):
         while not self._stop.is_set():
             try:
-                data, _ = self._sock.recvfrom(1024)
+                data, _ = self._sock.recvfrom(1025)
+                if len(data) > 1024:
+                    continue
                 msg = json.loads(data.decode("utf-8"))
                 seq = msg.get("seq")
                 if msg.get("stop"):
