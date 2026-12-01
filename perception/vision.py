@@ -106,7 +106,7 @@ def _ingest(robot, out, timing, source):
     captured_at, frame_id, request_started, request_done = timing
     sent_at = time.time()
     detections = out.get("detections") or []
-    robot.ingest_detections({
+    detections = robot.ingest_detections({
         "source": source, "model": out.get("model"),
         "frame_id": frame_id, "captured_at": captured_at,
         "inferred_at": out.get("inferred_at", sent_at),
@@ -115,6 +115,8 @@ def _ingest(robot, out, timing, source):
             "capture_to_request_ms": round(max(0, request_started - captured_at) * 1000, 1),
             "roundtrip_ms": round(max(0, request_done - request_started) * 1000, 1),
             "infer_ms": out.get("infer_ms"),
+            "queue_ms": out.get("queue_ms"),
+            "server_ms": out.get("server_ms"),
         },
     })
     return detections, {"infer_ms": out.get("infer_ms"), "frame_id": frame_id, "captured_at": captured_at, "image_size": out.get("image_size")}
@@ -189,7 +191,7 @@ def detect_target_samples(
                 det, meta = None, {"error": str(exc)}
             metadata.append(meta)
             if det:
-                found.append({**det, **box_metrics(det["box"])})
+                found.append(({**det, **box_metrics(det["box"])}, meta))
                 last_cx = box_center_x(det["box"])
     if not found:
         errors = [m.get("error") for m in metadata if m.get("error")]
@@ -198,11 +200,11 @@ def detect_target_samples(
             "confirmations": 0,
             "error": errors[-1] if errors else "target not detected",
         }
-    ordered = sorted(found, key=lambda d: box_center_x(d["box"]))
-    chosen = ordered[len(ordered) // 2]
-    centers = [box_center_x(d["box"]) for d in found]
+    ordered = sorted(found, key=lambda pair: box_center_x(pair[0]["box"]))
+    chosen, chosen_meta = ordered[len(ordered) // 2]
+    centers = [box_center_x(d["box"]) for d, _ in found]
     return chosen, {
-        **metadata[-1],
+        **chosen_meta,
         "attempts": len(metadata),
         "confirmations": len(found),
         "cx_spread": round(max(centers) - min(centers), 4),
@@ -224,7 +226,7 @@ def detect_pair_samples(robot, source_label, destination_label, attempts=3, time
             if source and destination:
                 pairs.append((
                     {**source, **box_metrics(source["box"])},
-                    {**destination, **box_metrics(destination["box"])},
+                    {**destination, **box_metrics(destination["box"])}, meta,
                 ))
     if not pairs:
         return None, None, {
@@ -233,9 +235,9 @@ def detect_pair_samples(robot, source_label, destination_label, attempts=3, time
             "error": next((m.get("error") for m in reversed(metadata) if m.get("error")), "pair not detected"),
         }
     pairs.sort(key=lambda pair: box_center_x(pair[0]["box"]))
-    source, destination = pairs[len(pairs) // 2]
+    source, destination, chosen_meta = pairs[len(pairs) // 2]
     return source, destination, {
-        **metadata[-1], "attempts": len(metadata), "confirmations": len(pairs)
+        **chosen_meta, "attempts": len(metadata), "confirmations": len(pairs)
     }
 
 

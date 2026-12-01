@@ -61,12 +61,18 @@ class ObjectYolo:
         class_id = None if label is None else self.class_id(label)
         # Ultralytics/MPS inference is not safe to enter concurrently from the
         # ThreadingHTTPServer's request threads.
+        queued = time.monotonic()
         with self._lock:
+            started = time.monotonic()
             result = self.net.predict(
                 img, classes=None if class_id is None else [class_id], imgsz=imgsz or self.imgsz, conf=self.conf,
                 device=self.device, verbose=False,
             )[0]
-        return ("all" if class_id is None else self.names[class_id]), self._detections(result, w, h)
+            detections = self._detections(result, w, h)
+            finished = time.monotonic()
+        timing = {"queue_ms": round(1000 * (started - queued), 1),
+                  "infer_ms": round(1000 * (finished - started), 1)}
+        return ("all" if class_id is None else self.names[class_id]), detections, timing
 
 
 def json_response(handler, code, payload):
@@ -124,13 +130,13 @@ def serve(args):
             raw_label = None if parsed.path == "/detect-all" else (q.get("label") or ["person"])[0]
             imgsz = int((q.get("imgsz") or [detector.imgsz])[0])
             jpg = self.rfile.read(int(self.headers.get("Content-Length", "0") or 0))
-            started = time.time()
+            started = time.monotonic()
             try:
-                label, detections = detector.detect(jpg, raw_label, imgsz)
+                label, detections, timing = detector.detect(jpg, raw_label, imgsz)
                 json_response(self, 200, {
                     "ok": True, "label": label, "model": detector.model, "device": detector.device,
                     "imgsz": imgsz, "detections": detections, "inferred_at": time.time(),
-                    "infer_ms": round((time.time() - started) * 1000, 1),
+                    **timing, "server_ms": round((time.monotonic() - started) * 1000, 1),
                 })
             except ValueError as e:
                 json_response(self, 400, {"ok": False, "error": str(e), "detections": []})

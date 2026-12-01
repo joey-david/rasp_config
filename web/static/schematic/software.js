@@ -60,19 +60,19 @@
       jumps: [['wiring/cam', 'View camera wiring →']]
     },
     vision: {
-      name: 'Vision & Spatial Map',
+      name: 'Vision & Recent Sightings',
       eyebrow: 'PERCEPTION · 4 HZ + MEMORY',
       host: 'Raspberry Pi ↔ Mac',
-      layer: 'Detection & Egocentric Map',
+      layer: 'Detection & short-term memory',
       summary:
-        'Polls the Mac YOLO server at 4 Hz (pausing cleanly via vision.exclusive() for active skills), enriches boxes with non-metric relative depth (1/scale), and fuses sightings with Motion command history into a 120 s landmark map.',
-      interfaces: 'POST JPEG → :8081 · Motion command observer → 30 s pose + 120 s map',
-      sources: 'perception/vision.py · receiver.py · spatial_map.py · mischief_common/',
+        'Polls the Mac YOLO server at 4 Hz (pausing cleanly via vision.exclusive() for active skills), enriches boxes with non-metric relative depth (1/scale), and retains the last image-space centers per label for 10 s.',
+      interfaces: 'POST JPEG → :8081 · box, frame ID and camera timestamp',
+      sources: 'perception/vision.py · receiver.py · mischief_common/',
       specs: [
         ['Scanner Rate', '4 Hz background /detect-all · one targeted detection for follow / lock-on · up to three samples per find / approach observation'],
         ['Geometry', 'Normalized center, area, truncated flag, relative_depth = 1/scale'],
-        ['Spatial Map', 'HFOV=62°, EMA merge (α=0.35), 120 s TTL, capture-timestamp pose'],
-        ['Motion Sync', 'Subscribes to Motion so watchdog stops update dead reckoning']
+        ['Recent sightings', 'Centers from the last frame for each label expire after 10 s'],
+        ['Ambiguity', 'Two same-label objects in a frame produce two centers']
       ],
       jumps: []
     },
@@ -192,7 +192,7 @@
     { id: 'camera',   x: 32,  y: 138, w: 230, h: 58, tag: 'OV5647 CSI',            meta: '30 fps MJPEG · 15 Hz gray · odom', tier: 'sense' },
     { id: 'safety',   x: 32,  y: 342, w: 230, h: 58, tag: 'LEVEL 0 · 20 HZ',       meta: 'Fail-closed table-edge veto',      tier: 'l0' },
     // Center lane (Pi perception & high-level control)
-    { id: 'vision',   x: 336, y: 138, w: 266, h: 58, tag: '4 HZ + SPATIAL MAP',    meta: 'Detections · depth 1/s · 120 s',   tier: 'sense' },
+    { id: 'vision',   x: 336, y: 138, w: 266, h: 58, tag: '4 HZ + SIGHTINGS',    meta: 'Boxes · last seen ≤10 s',   tier: 'sense' },
     { id: 'autonomy', x: 336, y: 240, w: 266, h: 58, tag: 'LEVEL 3 · DELIBERATE',  meta: '12 steps by default · contact gated', tier: 'ctrl' },
     { id: 'skills',   x: 336, y: 342, w: 266, h: 58, tag: 'LEVEL 2 · BEHAVIORS',   meta: 'follow · lock-on · find · approach',  tier: 'ctrl' },
     // Bottom hardware floor (spans both L0 and L2 cleanly!)
@@ -212,7 +212,7 @@
     { from: 'autonomy', to: 'vlm',      d: 'M602 269 H700',               label: 'POST :8090',  lx: 651, ly: 260, anchor: 'middle', flows: ['autonomy'], bi: true },
     // Straight vertical control & safety drops
     { from: 'camera',   to: 'safety',   d: 'M147 196 V342',               label: '15 Hz gray',  lx: 155, ly: 273, anchor: 'start',  flows: ['safety'] },
-    { from: 'vision',   to: 'autonomy', d: 'M469 196 V240',               label: 'scene + map', lx: 477, ly: 222, anchor: 'start',  flows: ['autonomy'] },
+    { from: 'vision',   to: 'autonomy', d: 'M469 196 V240',               label: 'sightings', lx: 477, ly: 222, anchor: 'start',  flows: ['autonomy'] },
     { from: 'autonomy', to: 'skills',   d: 'M469 298 V342',               label: '1 action',    lx: 477, ly: 324, anchor: 'start',  flows: ['autonomy'] },
     { from: 'safety',   to: 'motion',   d: 'M147 400 V448',               label: 'veto / allow',lx: 155, ly: 428, anchor: 'start',  flows: ['safety', 'manual', 'vision', 'autonomy'] },
     { from: 'skills',   to: 'motion',   d: 'M469 400 V448',               label: 'velocity',    lx: 477, ly: 428, anchor: 'start',  flows: ['vision', 'autonomy'] },
@@ -239,13 +239,13 @@
       id: 'vision',
       label: 'Perception & skills',
       nodes: ['camera', 'vision', 'yolo', 'skills', 'safety', 'motion'],
-      caption: 'The background scanner aims for 4 Hz. An active tracking skill pauses it and issues its own JPEG requests. The returned boxes feed L2 steering. The map also records sightings for later planning.'
+      caption: 'The background scanner aims for 4 Hz. An active tracking skill pauses it and issues its own JPEG requests. The returned boxes feed L2 steering. The planner also gets recent image-space sightings.'
     },
     {
       id: 'autonomy',
       label: 'Autonomy · L3',
       nodes: ['api', 'camera', 'vision', 'yolo', 'autonomy', 'vlm', 'skills', 'safety', 'motion'],
-      caption: 'Bounded sense-plan-act loop (default 12 steps) pairs an exact frame and map with the VLM planner, validates one skill, and keeps contact off.'
+      caption: 'Bounded sense-plan-act loop (default 12 steps) pairs a frame and its own boxes with the VLM planner, validates one skill, and keeps contact off.'
     },
     {
       id: 'manual',
@@ -275,7 +275,7 @@
     <dl class="sw-contracts">
     <dt><a href="#software/autonomy">L3 · Choose an action</a></dt><dd>The Pi sends a scene and its matching image to the planner shim. It checks the returned action and arguments against a fixed list, runs one action and records the result. The cockpit can start follow and lock-on directly at L2. Neither is in the L3 action schema.</dd>
     <dt><a href="#software/skills">L2 · Choose a movement</a></dt><dd>A skill turns a box or an object pair into a timed linear and angular command. Follow and lock-on take one detection per decision. Find and approach can take several samples while stopped. Each skill owns its loop and cancellation event.</dd>
-    <dt><a href="#software/motion">L1 · Apply wheel duty</a></dt><dd>Motion mixes linear and angular commands into signed left and right duty, caps each independently, and writes both through one motor backend. Its watchdog can stop the wheels. Its observer sends commanded motion to the map.</dd>
+    <dt><a href="#software/motion">L1 · Apply wheel duty</a></dt><dd>Motion mixes linear and angular commands into signed left and right duty, scales both together at the power cap, and writes both through one motor backend. Its watchdog can stop the wheels.</dd>
     <dt><a href="#software/safety">L0 · Permit forward travel</a></dt><dd>RobotAPI checks the local edge verdict before positive linear motion reaches L1. A separate monitor can cut an ongoing forward command. Reverse and pure rotation remain available. L0 can intervene during an L2 or L3 action.</dd>
     </dl>
     <p class="sw-source">Entry points · systemd/mischief-bot.service · web/web_interface.py · robot_api.py · autonomy/controller.py · hardware/safety/safety.py</p></section>`;
@@ -315,7 +315,7 @@
     <tr><th>3</th><td>−0.080</td><td>−0.013</td><td>0</td><td>35 / 35</td><td>Hold reversal. Forward drive continues.</td></tr>
     <tr><th>4</th><td>−0.080</td><td>−0.043</td><td>−35</td><td>0 / 70</td><td>Turn left</td></tr>
     </tbody></table></div>
-    <p>For scale, the spatial map assumes 1.611 rad/s at turn duty 35. At that steady rate an 80 ms pure-turn pulse would rotate 7.4°. That is a model prediction. The calibration segments span seconds, and the pulse starts from rest. Measuring the actual angle of one pulse is more informative than tuning gain against the map estimate.</p><p>Lock-on feeds the same errors into steering with zero linear demand. Its second and third pulses command two stopped wheels. The same sign filter can therefore produce a different path in follow.</p>
+    <p>For scale, the historical calibration estimated 1.611 rad/s at turn duty 35. At that steady rate an 80 ms pure-turn pulse would rotate 7.4°. That is a model prediction. The calibration segments span seconds, and the pulse starts from rest. Measuring the actual angle of one pulse is more informative than tuning gain against that estimate.</p><p>Lock-on feeds the same errors into steering with zero linear demand. Its second and third pulses command two stopped wheels. The same sign filter can therefore produce a different path in follow.</p>
     <p class="sw-source">Code path · perception/vision.py · skills/follow.py · skills/lock_on.py · skills/runtime.py · skills/tuning.py · robot_api.py (SkillMovement.turn, _velocity) · hardware/motion.py</p>
     <a class="jump" href="#software/diagnosis">Trace a tracking fault →</a></article>`;
   }
@@ -339,12 +339,12 @@
     <dl class="sw-contracts">
     <dt>L0 · Camera loss</dt><dd>Freeze the gray frame while requesting forward travel. The guard should veto a frame older than 0.5 s even if JPEG streaming or Mac detection appears healthy. Check the frame age and edge reason before attributing a stopped wheel to friction. Repeated checks of one frame must not count as new evidence.</dd>
     <dt>L1 · Lost command source</dt><dd>Interrupt the command stream. Verify the zero-duty write after the configured 0.75 s timeout plus watchdog polling delay. Record physical rest separately. The normal tracking pulse issues its own stop at 80 ms.</dd>
-    <dt>Map · Pose drift</dt><dd>Compare command-integrated yaw with independently observed yaw over repeated pulses. A stalled wheel still advances the map prediction. The stored turn-rate table even assigns a faster turn to duty 30 than 35 (2.246 vs 1.611 rad/s). A rough landmark can mislead L3 while L2 continues to use a correct box.</dd>
+    <dt>Map · Pose drift</dt><dd>Check that a stalled wheel cannot move the last observed target center. A stored center describes the camera view at capture time. Reacquire the target after a turn.</dd>
     <dt>L3 · Late plan</dt><dd>Delay the planner and move the target between observation and reply. The Pi validates the action schema and checks cancellation after the call. It has no general observation-age cutoff at dispatch. Check that an explicit stop discards the reply, and that target-directed skills reacquire the correct object when the scene changes.</dd>
     </dl>
     <h4>What to carry into a rewrite</h4><dl class="sw-contracts">
     <dt>Join one cycle</dt><dd>Carry frame ID, Pi frame-ready time, request start/end, selected box, raw/filtered error, reversal decision, L0 verdict, applied left/right duty and actual stop time in one record. Add observed wheel onset or independent yaw for physical tests. Keep elapsed-time measurements on one monotonic clock.</dd>
-    <dt>Use existing signals</dt><dd><code>/api/state</code> exposes the latest skill and motor status. <code>/api/detections</code> exposes snapshot, round-trip and inference times. These are snapshots with different update times. The residual called network_ms also includes server and HTTP overhead. The map integrates commanded wheel motion and cannot confirm travel.</dd>
+    <dt>Use existing signals</dt><dd><code>/api/state</code> exposes the latest skill and motor status. <code>/api/detections</code> exposes snapshot, round-trip and inference times. These are snapshots with different update times. Detector queue and compute times come from the server. HTTP round-trip time comes from the Pi.</dd>
     <dt>Compare revisions</dt><dd>On identical box sequences and timed dropouts, compare wrong-sign pulses, reversals and time spent acting on old observations. On matched physical runs, compare peak overshoot, settling time within a stated image tolerance, target loss rate and zero-motion pulses per wheel. Keep the L0 forward veto, cancellation stop and L1 watchdog as separate pass/fail checks.</dd>
     </dl><p class="sw-source">Evidence · progress.md (May 28 and June 13) · calibrations/turn_centering.py · perception/receiver.py · perception/odometry/{angular,runtime}.py · hardware/motion_udp.py · tests/test_skills.py</p></article>`;
   }

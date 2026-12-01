@@ -11,7 +11,6 @@ from mischief_common.nms import nms
 from perception.receiver import DetectionReceiver
 from perception.odometry.angular import AngularSpeedEstimator
 from perception.odometry.linear import LinearSpeedEstimator
-from perception.spatial_map import SpatialMap
 from perception.vision import capture_detect_all
 
 
@@ -188,30 +187,17 @@ class SafetyMonitorTests(unittest.TestCase):
         self.assertTrue(safety._idle_for_learning(robot))
 
 
-class SpatialMapTests(unittest.TestCase):
-    def test_map_reports_relative_pose_and_landmark(self):
-        world = SpatialMap()
-        world.command(0, 35, now=0)
-        world.command(0, 0, now=0.25)
-        world.observe([{
-            "label": "bottle", "center": [0.5, 0.5],
-            "relative_depth": 2.0, "score": 0.8,
-        }], now=0.25)
-        status = world.status()
-        self.assertFalse(status["metric"])
-        self.assertNotEqual(status["pose"]["yaw"], 0)
-        self.assertEqual(status["objects"][0]["label"], "bottle")
-
-    def test_landmark_uses_pose_when_frame_was_captured(self):
-        world = SpatialMap()
-        world.command(100, 0, now=100.0)
-        world.command(0, 0, now=101.0)
-        world.observe([{
-            "label": "bottle", "center": [0.5, 0.5],
-            "relative_depth": 2.0, "score": 0.8,
-        }], now=101.0, observed_at=100.25)
-        bottle = world.status()["objects"][0]
-        self.assertAlmostEqual(bottle["z"], 2.25, places=2)
+class SightingTests(unittest.TestCase):
+    def test_sightings_preserve_ambiguity_and_expire_even_without_new_frames(self):
+        receiver = DetectionReceiver()
+        boxes = [[0, 0, .2, .4], [.6, .2, 1, .6]]
+        receiver.ingest({"captured_at": 20, "frame_id": 4,
+                         "detections": [{"label": "person", "box": box} for box in boxes]})
+        receiver.ingest({"captured_at": 19, "frame_id": 3, "detections": []})
+        sighting, = receiver.sightings(now=22)
+        self.assertEqual((sighting["frame_id"], sighting["age"]), (4, 2))
+        self.assertEqual(len(sighting["centers"]), 2)
+        self.assertFalse(receiver.sightings(now=31))
 
 
 class VisualOdometryTests(unittest.TestCase):
@@ -250,6 +236,7 @@ class CoordinatedVisionTests(unittest.TestCase):
 
             def ingest_detections(self, payload):
                 self.payload = payload
+                return DetectionReceiver().ingest(payload)[1]
 
         robot = Robot()
         reply = {

@@ -9,7 +9,7 @@ from mischief_common.object_geometry import box_metrics, clamp_box, num
 class DetectionReceiver:
     def __init__(self):
         self.latest = []
-        self.map = []
+        self._sightings = {}
         self.last_packet = {}
         self.received_at = 0.0
         self._lock = threading.RLock()
@@ -46,11 +46,27 @@ class DetectionReceiver:
             })
 
         with self._lock:
-            self.latest = detections
-            self.map = packet.get("map") or []
-            self.last_packet = packet
-            self.received_at = now
+            captured = packet.get("captured_at") or now
+            if captured >= (self.last_packet.get("captured_at") or 0):
+                self.latest = detections
+                self.last_packet = packet
+                self.received_at = now
+                by_label = {}
+                for det in detections:
+                    by_label.setdefault(det["label"], []).append(det["center"])
+                for label, centers in by_label.items():
+                    self._sightings[label] = {
+                        "label": label, "centers": centers, "frame_id": packet.get("frame_id"),
+                        "captured_at": captured,
+                    }
         return packet, detections
+
+    def sightings(self, now=None):
+        """Image coordinates belong to the camera pose at the time of capture."""
+        now = time.time() if now is None else now
+        with self._lock:
+            return [{**s, "age": round(now - s["captured_at"], 3)}
+                    for s in self._sightings.values() if 0 <= now - s["captured_at"] <= 10]
 
     def current(self, now=None):
         """Return copies with age and confidence decayed at read time."""
@@ -74,12 +90,12 @@ class DetectionReceiver:
         try:
             infer_ms = pc.get("infer_ms")
             roundtrip_ms = pc.get("roundtrip_ms")
-            network_ms = None if roundtrip_ms is None or infer_ms is None else round(max(0, roundtrip_ms - infer_ms), 1)
             total_ms = None if not (p.get("captured_at") and received_at) else round((received_at - p["captured_at"]) * 1000, 1)
             return {
                 "snapshot_ms": pc.get("capture_to_request_ms"),
                 "infer_ms": infer_ms,
-                "network_ms": network_ms,
+                "queue_ms": pc.get("queue_ms"),
+                "server_ms": pc.get("server_ms"),
                 "roundtrip_ms": roundtrip_ms,
                 "total_ms": total_ms,
                 "age_on_pi_ms": None if not received_at else round((now - received_at) * 1000, 1),

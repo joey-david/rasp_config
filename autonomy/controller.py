@@ -73,18 +73,18 @@ class AutonomyController:
         self._update(phase="stopping" if running else "stopped")
         return {"ok": True, "status": self.status()}
 
-    def _observation(self):
+    def _observation(self, frame_detections):
         state = self.robot.status(force=True)
         detections = [
             {
                 key: det.get(key)
                 for key in ("label", "score", "box", "center", "relative_depth", "quality", "age")
             }
-            for det in state["perception"]["detections"]
+            for det in frame_detections
         ]
         return {
             "detections": detections,
-            "map": state["map"],
+            "last_seen": state["perception"].get("last_seen", []),
             "safety": state["safety"],
             "motion": {"direction": state["motion"]["direction"]},
             "constraints": {
@@ -104,7 +104,7 @@ class AutonomyController:
             if self._stop.wait(float(os.getenv("AUTONOMY_SETTLE_SECONDS", "0.15"))):
                 return None, None
             frame, detections, meta = capture_detect_all(self.robot, timeout=2.0)
-            observation = self._observation()
+            observation = self._observation(detections)
             observation["frame_id"] = meta.get("frame_id")
             observation["captured_at"] = meta.get("captured_at")
             observation["max_age_seconds"] = self.plan_max_age
@@ -183,7 +183,7 @@ class AutonomyController:
             print("[stack] level2 skills=find,go_to,push,push_to,follow,emote", flush=True)
             print(
                 f"[stack] perception detections={len(state['perception'].get('detections') or [])} "
-                f"map_objects={len(state['map'].get('objects') or [])} metric={state['map'].get('metric')}",
+                f"recent_labels={len(state['perception'].get('last_seen', []))}",
                 flush=True,
             )
             print(f"[stack] level3 planner={self.planner.status().get('url', 'local')}", flush=True)

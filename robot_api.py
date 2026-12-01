@@ -16,7 +16,6 @@ from hardware.safety.safety import (
 from perception.camera import Camera
 from perception.odometry.runtime import RobotOdometry
 from perception.remote import RemotePerception
-from perception.spatial_map import SpatialMap
 from perception.vision import VisionScanner
 from skills.runtime import centering_turn
 from skills import emotes
@@ -70,8 +69,7 @@ class RobotAPI:
     def __init__(self):
         self.owner = MotionOwner()
         self.camera = Camera()
-        self.spatial_map = SpatialMap()
-        self.motion = Motion(observer=self.spatial_map.command)
+        self.motion = Motion()
         self.perception = RemotePerception()
         self.vision = VisionScanner(self)
         self.odometry = RobotOdometry(self)
@@ -270,12 +268,7 @@ class RobotAPI:
 
     def ingest_detections(self, payload):
         self._status_at = 0.0
-        out = self.perception.ingest(payload)
-        self.spatial_map.observe(
-            self.perception.receiver.current(),
-            observed_at=(payload or {}).get("captured_at"),
-        )
-        return out
+        return self.perception.ingest(payload)
 
     def drive_status(self, stale=False):
         self._status_at = 0.0
@@ -332,7 +325,6 @@ class RobotAPI:
             "perception": self.perception.status(),
             "odometry": self.odometry.status(),
             "power_gauge": self.power_gauge.status(),
-            "map": self.spatial_map.status(),
             "safety": safety,
             "layers": {
                 "level3": {

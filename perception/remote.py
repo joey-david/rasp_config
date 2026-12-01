@@ -17,7 +17,7 @@ class RemotePerception:
     def ingest(self, payload):
         _, detections = self.receiver.ingest(payload)
         self.error = ""
-        return self.status()
+        return detections
 
     def is_fresh(self):
         return bool(
@@ -46,9 +46,8 @@ class RemotePerception:
         )
         return {
             "detections": current,
-            "latest": current,
             "tracks": [],
-            "map": self.receiver.map,
+            "last_seen": self.receiver.sightings(now),
             "age": age,
             "fresh": self.is_fresh(),
             "stale": bool(age is None or age > self.stale_seconds),

@@ -23,7 +23,7 @@
 
 ## L3 — Autonomous decisions
 
-- [ ] The map advances on wheel commands even when the robot stalls.
+- [x] Removed command-derived landmark positions. The planner gets dated image-space sightings.
 - [ ] A delayed planner reply can dispatch an action after its observation is obsolete.
 
 ## Architecture review · 2026-11-28 · revision 227cdad
@@ -61,7 +61,7 @@
 - [ ] Planner, prompt, capability advertisement, validation and execution each encode action semantics. Generate the advertised schema from a single registry of enabled Pi skills, argument limits, preconditions and result types. Omit disabled contact actions and advertise bounded follow only when its loss and stop behavior pass. See `autonomy/controller.py`, `pc_inference/vlm_server.py`.
 - [ ] The planner can declare completion with stop, and three explicit failures miss repeated successful actions with no progress. Let the operator choose a reversible routine with an observable end condition, such as find person → center → emote once → stop. Give the run a time budget and terminate on repeated unchanged observations. Keep the VLM for choosing or revising intent. Record completion, abandonment and operator interruption separately.
 - [ ] Planning waits synchronously for a remote call, with a default 60 s Pi timeout and 120 s upstream timeout. Propagate one end-to-end deadline, cancel or discard expired upstream work, and expose planner availability independently of camera, detector and manual control. On loss of inference, let active visual motion expire locally. See `autonomy/remote.py`, `pc_inference/vlm_server.py`.
-- [ ] A 120 s landmark lifetime can turn moving people or mistaken identities into durable locations. Start with last-seen bearing and confidence for reacquisition. Use accumulated pose only where measured drift improves search over a turn-and-look baseline. See `perception/spatial_map.py`.
+- [x] Replaced the 120 s landmark map with last-seen centers, frame ID and age per label. Sightings expire at read time, even if the detector goes offline. See `DetectionReceiver.sightings` and `SightingTests`.
 
 ### Make the design diagnosable and deployable
 
