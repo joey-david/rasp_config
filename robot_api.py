@@ -5,7 +5,7 @@ import math
 
 from autonomy import AutonomyController
 from hardware.ownership import MotionOwner, owned_write
-from hardware.motion import Motion
+from hardware.motion import Motion, WATCHDOG_SECONDS
 from hardware.safety.safety import (
     command_allowed,
     reset as reset_safety,
@@ -113,6 +113,26 @@ class RobotAPI:
         stop_safety()
         self.camera.stop()
         self.motion.close()
+
+    def arm_manual(self):
+        with self.owner.lock:
+            token = self.owner.arm_manual()
+            if token is None:
+                return {"ok": False, "error": "another action owns motion"}
+            self.stop(source="operator-arm")
+            self._last_motion_seq = -1
+            self._manual_deadline = time.monotonic() + WATCHDOG_SECONDS
+            return {"ok": True, "session": token}
+
+    def manual_command(self, session, seq, command, *args, **kwargs):
+        with self.owner.lock:
+            if not session or session != self.owner.manual or time.monotonic() >= self._manual_deadline:
+                return {"ok": False, "error": "drive session expired"}
+            if type(seq) is not int or seq <= self._last_motion_seq:
+                return {"ok": False, "stale": True, "seq": self._last_motion_seq}
+            result = command(*args, seq=seq, **kwargs)
+            self._manual_deadline = time.monotonic() + WATCHDOG_SECONDS
+            return result
 
     def _fresh_motion_seq(self, seq):
         try:

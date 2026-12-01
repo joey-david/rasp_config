@@ -158,6 +158,8 @@ and forward moves so skills adapt as batteries drain or change:
   `MOTOR_POWER_GAUGE_FILE`), exposed at `/api/state` under `power_gauge`, and
   shown as **Min pwr** in the cockpit HUD.
 
+Manual HTTP and UDP clients first POST an empty JSON object to `/motion/session`. Send its `session` value and an increasing integer `seq` with each drive command. Stop works without either field. A stop, new operator session, skill claim or idle timeout invalidates the old session. The cockpit arms on a fresh movement keypress.
+
 ## Local Checks
 
 These checks do not need the robot or API keys:

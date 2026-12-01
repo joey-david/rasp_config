@@ -10,7 +10,7 @@
 - [~] Battery charge changes wheel response, making timed moves and emotes inconsistent (adaptive `PowerGauge` ramp calibration + 3-stall auto-bump added for skill floors; emote scaling still open).
 - [x] Mixing forward and turn commands can leave one wheel below its starting duty (follow now separates turning from advancing and enforces the minimum turn floor).
 - [x] Watchdog could stop a fresh command after its timeout check (fixed and replayed offline).
-- [ ] UDP drive commands can override an active skill without acquiring motor control.
+- [x] HTTP and UDP drive now require an active operator session. Offline replay covers stale worker cleanup and operator takeover.
 
 ## L2 — Tracking and contact
 
@@ -35,7 +35,7 @@
 ### First — ownership, stopping and support
 
 - [ ] HTTP checks skill ownership before dispatch, UDP calls RobotAPI directly, and a pending worker can clear its own stop event after cancellation. Give RobotAPI one action owner with a generation number. Acquire before starting work, inherit it for nested skills, revoke before stopping, and validate at the final wheel write. Replay stop during startup, inference and nested skill entry. See `web/web_interface.py`, `hardware/motion_udp.py`, `skills/runtime.py`.
-- [ ] A single sequence counter spans clients, and a stale sequence can reject stop. Scope ordered movement to the active session, accept stop independently of sequence, and require a fresh owner to resume. Test reconnect, reordered packets and a stopped client's late reply. See `robot_api.py` methods `_fresh_motion_seq` and `stop`.
+- [x] Scope ordered HTTP and UDP motion to a server-issued session. Stop ignores sequence and revokes the session. Offline replay covers reconnect, reordered packets and late movement after stop. See `RobotAPI.manual_command` and `tests/test_motion_owner.py`.
 - [ ] A successful safety check and the motor write are separate operations. Bind each write to the latest valid safety verdict and owner at application time. Replay a veto between check and write. See `RobotAPI._velocity`, `safety.enforce`, `Motion.tank`.
 - [ ] The monitor and command path both evaluate the edge detector. The detector records the frame timestamp before finishing its features, so a second caller can receive the preceding verdict for the new frame. Give the monitor one immutable frame/timestamp pair and publish one completed verdict per frame. Fail closed until that verdict is ready and fresh. See `hardware/safety/danger.py` and `hardware/safety/safety.py`.
 - [ ] A forward-facing texture cue covers only part of the support surface. Reverse and pivot bypass the forward veto, and the chassis corners sweep outside the camera strip. Define allowed motion from observed support and measured stopping distance. Test corners, glare, shadows and low-texture surfaces on a restrained rig. If the required area remains unobservable, restrict tabletop motion or add a downward sensor.

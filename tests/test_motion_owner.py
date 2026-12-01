@@ -45,11 +45,23 @@ class OwnershipTests(unittest.TestCase):
             self.assertTrue(entered.wait(1))
             self.assertFalse(robot.set_velocity(0, 40, source="udp")["ok"])
             robot.operator_stop(seq=0)
-            self.assertTrue(robot.set_velocity(0, -35, source="udp")["ok"])
+            session = robot.arm_manual()["session"]
+            def drive(key, seq):
+                return robot.manual_command(key, seq, robot.set_velocity, 0, -35, source="udp")
+            self.assertTrue(drive(session, 9)["ok"])
+            self.assertTrue(drive(session, 8)["stale"])
             resume.set()
             thread.join(2)
             self.assertEqual([r["ok"] for r in outcomes], [False, False])
             self.assertEqual(sink.last, (-35, 35))
+            robot.operator_stop(seq=1)
+            self.assertFalse(drive(session, 10)["ok"])
+            self.assertEqual(sink.last, (0, 0))
+            replacement = robot.arm_manual()["session"]
+            self.assertTrue(drive(replacement, 1)["ok"])
+            self.assertFalse(drive(session, 11)["ok"])
+            robot._manual_deadline = 0
+            self.assertFalse(drive(replacement, 2)["ok"])
         finally:
             resume.set()
             thread.join(2)

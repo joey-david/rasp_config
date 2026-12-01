@@ -224,15 +224,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         p, b = urlparse(self.path).path, self.body()
+        if p == "/motion/session":
+            out = robot.arm_manual()
+            return self.send(200 if out["ok"] else 409, out)
         if p == "/drive":
-            if b.get("keys") and active_skill():
-                stop_all_skills()
-                return self.send(409, {"ok": False, "error": "skill stopping; retry movement"})
-            return self.send(200, robot.drive_keys(b.get("keys", ""), b.get("power"), b.get("seq")))
+            out = robot.manual_command(b.get("session"), b.get("seq"), robot.drive_keys,
+                                       b.get("keys", ""), b.get("power"))
+            return self.send(409 if out.get("error") or out.get("stale") else 200, out)
         if p == "/motion/set_velocity":
-            if active_skill():
-                return self.send(409, {"ok": False, "error": "another skill is already running"})
-            return self.send(200, robot.set_velocity(b.get("linear", 0), b.get("angular", 0), b.get("seq"), "http"))
+            out = robot.manual_command(b.get("session"), b.get("seq"), robot.set_velocity,
+                                       b.get("linear", 0), b.get("angular", 0), source="http")
+            return self.send(409 if out.get("error") or out.get("stale") else 200, out)
         if p == "/motion/stop": return self.send(200, robot.operator_stop(b.get("seq"), "http"))
         if p == "/camera/settings":
             robot.apply_camera_settings(**b)

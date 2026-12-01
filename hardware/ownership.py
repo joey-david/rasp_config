@@ -3,6 +3,7 @@
 from contextvars import ContextVar
 from functools import wraps
 import threading
+import secrets
 
 
 class MotionOwner:
@@ -11,16 +12,25 @@ class MotionOwner:
         self.context = ContextVar("motion_owner", default=None)
         self.active = None
         self.name = None
+        self.manual = None
         self.workers = 0
 
     def claim(self, name):
         with self.lock:
             if self.active is not None:
                 return None
+            self.manual = None
             self.active = object()
             self.name = name
             self.workers = 1
             return self.active
+
+    def arm_manual(self):
+        with self.lock:
+            if self.active is not None:
+                return None
+            self.manual = secrets.token_urlsafe(24)
+            return self.manual
 
     def release(self, token):
         with self.lock:
@@ -31,6 +41,7 @@ class MotionOwner:
 
     def revoke(self):
         with self.lock:
+            self.manual = None
             self.active = self.name = None
             self.workers = 0
 

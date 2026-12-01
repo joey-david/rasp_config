@@ -15,10 +15,27 @@ let level2Running = false;
 let autonomyRunning = false;
 let lastState = {};
 let lastSkillDebug = "";
-let driveSeq = Date.now() * 1000;
+let driveSeq = 0;
+let driveSession = null;
+let driveAttempt = 0;
+
+async function armDrive(){
+  const attempt = ++driveAttempt;
+  driveSession = null;
+  try {
+    const reply = await post("/motion/session", {});
+    if(attempt !== driveAttempt || !down.size) return;
+    if(!reply.session){ down.clear(); paintKeys(); showError(reply.error); return; }
+    driveSession = reply.session;
+    driveSeq = 0;
+    sendDrive();
+  } catch(error) {
+    if(attempt === driveAttempt){ down.clear(); paintKeys(); showError(error.message); }
+  }
+}
 
 function keys(){ return valid.filter(k => down.has(k)).join("") }
-function drivePayload(){ return {keys: keys(), power: +power.value, seq: ++driveSeq} }
+function drivePayload(){ return {session: driveSession, keys: keys(), power: +power.value, seq: ++driveSeq} }
 
 function debugLog(event, data = {}){
   const payload = {
@@ -610,6 +627,8 @@ async function refreshState(){
 async function sendDrive(force = false){
   paintKeys();
 
+  if(!driveSession) return;
+  const session = driveSession;
   if(driveInFlight){
     driveDirty = true;
     if(force && driveAbort) driveAbort.abort();
@@ -619,6 +638,7 @@ async function sendDrive(force = false){
   const wait = Math.max(0, CONTROL_MS - (performance.now() - lastDriveAt));
   if(wait && !force) await new Promise(r => setTimeout(r, wait));
 
+  if(session !== driveSession) return;
   driveInFlight = true;
   driveDirty = false;
   driveAbort = new AbortController();
@@ -626,9 +646,11 @@ async function sendDrive(force = false){
 
   try{
     const out = await post("/drive", drivePayload(), driveAbort.signal);
-    if(out.stale){
-      driveSeq = Date.now() * 1000;
-      driveDirty = true;
+    if(session !== driveSession) return;
+    if(out.error && !out.stale){
+      driveSession = null;
+      down.clear();
+      paintKeys();
     }
     applyDriveState(out);
     if(out.error) showError(out.error);
@@ -645,6 +667,8 @@ async function sendDrive(force = false){
 }
 
 async function stopNow(){
+  ++driveAttempt;
+  driveSession = null;
   down.clear();
   paintKeys();
   debugLog("stop:request", {});
@@ -709,9 +733,10 @@ window.addEventListener("keydown", e => {
   const k = e.code?.slice(3).toLowerCase();
   if(valid.includes(k)){
     e.preventDefault();
-    if(!down.has(k)){
+    if(!down.has(k) && !e.repeat){
+      const first = down.size === 0;
       down.add(k);
-      sendDrive();
+      if(first) armDrive(); else sendDrive();
     }
   }
 });

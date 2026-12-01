@@ -22,6 +22,9 @@ SSH_HOST = os.getenv("ROBOT_SSH_HOST", "rpi")
 
 
 def request_json(url, body=None, timeout=10):
+    if url.endswith("/motion/set_velocity") and body is not None and "session" not in body:
+        armed = request_json(f"{PI_URL}/motion/session", {})
+        body = {**body, "session": armed["session"], "seq": 1}
     data = None if body is None else json.dumps(body).encode()
     request = urllib.request.Request(
         url,
