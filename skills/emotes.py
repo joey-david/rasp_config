@@ -99,7 +99,7 @@ def run(robot, name, scale=1.0):
         for linear, angular, seconds in steps:
             if _stop.is_set():
                 break
-            timed_velocity(
+            result = timed_velocity(
                 robot,
                 _stop,
                 linear,
@@ -107,6 +107,8 @@ def run(robot, name, scale=1.0):
                 seconds * scale,
                 f"emote:{name}",
             )
+            if result and result.get("ok") is False:
+                return {"ok": False, "emote": name, "error": result.get("veto") or "motion rejected"}
     finally:
         robot.stop(source=f"emote:{name}")
     stopped = _stop.is_set()

@@ -108,9 +108,50 @@ class CoordinatedAutonomyTests(unittest.TestCase):
         controller._thread.join(timeout=2)
         status = controller.status()
         self.assertFalse(status["running"])
-        self.assertEqual(status["phase"], "complete")
+        self.assertEqual(status["phase"], "planner-stopped")
         self.assertEqual(len(status["trace"]), 3)
         self.assertIn(("go_to", "bottle"), robot.calls)
+
+    def test_greet_requires_same_centered_person_then_emotes_once(self):
+        for next_id, expected in [("p1", "complete"), ("p2", "abandoned")]:
+            robot = FakeRobot()
+            robot.find = lambda target: {"ok": True, "centered": True, "detection": {"track_id": "p1"}}
+            def emote(name):
+                robot.calls.append(("emote", name))
+                return {"ok": True}
+            robot.emote = emote
+            packet = (b"jpeg", [{"label": "person", "track_id": next_id, "center": [.5,.5]}],
+                      {"captured_at": time.time(), "frame_id": 8})
+            controller = AutonomyController(robot, SequencePlanner())
+            with patch("autonomy.controller.capture_detect_all", return_value=packet):
+                controller.start(routine="greet")
+                controller._thread.join(2)
+            self.assertEqual(controller.status()["phase"], expected)
+            self.assertEqual(robot.calls.count(("emote", "wiggle")), int(expected == "complete"))
+
+    def test_no_progress_and_deadline_have_distinct_outcomes(self):
+        class Observer(SequencePlanner):
+            def plan(self, *_):
+                return {"action": "observe"}
+
+        controller = AutonomyController(FakeRobot(), Observer())
+        controller.start(max_steps=10)
+        controller._thread.join(2)
+        self.assertEqual(controller.status()["phase"], "abandoned")
+
+        planner = BlockingPlanner()
+        robot = FakeRobot()
+        def halt(source):
+            robot.owner.revoke()
+            robot.stop(source)
+            planner.release.set()
+        robot.operator_stop = halt
+        controller = AutonomyController(robot, planner)
+        with patch.dict(os.environ, {"AUTONOMY_MAX_SECONDS": "0.05"}):
+            controller.start()
+            controller._thread.join(2)
+        self.assertEqual(controller.status()["phase"], "time-limit")
+        self.assertNotIn(("go_to", "bottle"), robot.calls)
 
     def test_expired_scene_cannot_dispatch_movement(self):
         robot = FakeRobot()

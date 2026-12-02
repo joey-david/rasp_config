@@ -6,7 +6,7 @@ import time
 
 from perception.vision import capture_detect_all
 from skills import emotes
-from skills.find import stop_find
+from skills.find import CENTER_DEADBAND, stop_find
 
 from .remote import RemotePlanner
 
@@ -14,16 +14,14 @@ DEFAULT_GOAL = (
     "Explore and perform one harmless, reversible bit of mischief. "
     "Do not touch living beings, fragile objects, edges, or hazards."
 )
-ALLOWED = {
-    "observe": (),
-    "find": ("target",),
-    "go_to": ("target",),
-    "push": ("target",),
-    "push_to": ("source", "destination"),
-    "emote": ("name",),
-    "wait": (),
-    "stop": (),
+# (RobotAPI method, ordered action fields). Control actions run in this controller.
+ACTIONS = {
+    "observe": (None, ()), "wait": (None, ("seconds",)), "stop": (None, ("reason",)),
+    "find": ("find", ("target",)), "go_to": ("goto", ("target",)),
+    "push": ("push", ("target",)), "push_to": ("push_to", ("source", "destination")),
+    "emote": ("emote", ("name",)),
 }
+CONTACT_ACTIONS = {"push", "push_to"}
 
 
 class AutonomyController:
@@ -45,19 +43,21 @@ class AutonomyController:
         with self._lock:
             self._state = {**self._state, **items}
 
-    def start(self, goal=None, max_steps=12):
+    def start(self, goal=None, max_steps=12, routine="planner"):
         with self._lock:
             if self._thread and self._thread.is_alive():
                 return {"ok": False, "error": "autonomy already running", "status": self.status()}
+            if routine not in {"planner", "greet"}:
+                return {"ok": False, "error": "unknown autonomy routine"}
             self._stop.clear()
             goal = str(goal or DEFAULT_GOAL).strip()[:1000]
             max_steps = max(1, min(50, int(max_steps)))
             self._state = {
                 "running": True, "phase": "starting", "goal": goal,
-                "step": 0, "max_steps": max_steps, "trace": [], "error": "",
+                "routine": routine, "step": 0, "max_steps": max_steps, "trace": [], "error": "",
             }
             try:
-                self._thread = self.robot.owner.thread(lambda: self._run(goal, max_steps), name="autonomy")
+                self._thread = self.robot.owner.thread(lambda: self._run(goal, max_steps, routine), name="autonomy")
             except RuntimeError as exc:
                 self._update(running=False, phase="failed")
                 return {"ok": False, "error": str(exc)}
@@ -78,7 +78,7 @@ class AutonomyController:
         detections = [
             {
                 key: det.get(key)
-                for key in ("label", "score", "box", "center", "relative_depth", "quality", "age")
+                for key in ("label", "track_id", "ambiguous", "score", "box", "center", "relative_depth", "quality", "age")
             }
             for det in frame_detections
         ]
@@ -91,8 +91,8 @@ class AutonomyController:
                 "one_action_per_step": True,
                 "contact_enabled": self.allow_contact,
                 "depth_is_metric": False,
-                "allowed_actions": {name: list(args) for name, args in ALLOWED.items()
-                                    if self.allow_contact or name not in {"push", "push_to"}},
+                "allowed_actions": {name: list(fields) for name, (_, fields) in ACTIONS.items()
+                                    if self.allow_contact or name not in CONTACT_ACTIONS},
                 "emotes": emotes.names(),
             },
             "recent_actions": self._state.get("trace", [])[-4:],
@@ -116,20 +116,27 @@ class AutonomyController:
         return frame, observation
 
     @staticmethod
-    def _validate(raw):
+    def _validate(raw, allow_contact=False):
         if not isinstance(raw, dict):
             raise ValueError("planner action must be an object")
         name = str(raw.get("action") or "").strip()
-        if name not in ALLOWED:
+        if name not in ACTIONS or (name in CONTACT_ACTIONS and not allow_contact):
             raise ValueError(f"unsupported planner action {name!r}")
         action = {"action": name}
-        for key in ALLOWED[name]:
+        fields = ACTIONS[name][1]
+        if set(raw) - {"action", *fields}:
+            raise ValueError(f"unexpected fields for {name}")
+        for key in fields:
+            if key in {"seconds", "reason"}:
+                continue
             value = str(raw.get(key) or "").strip()
             if not value:
                 raise ValueError(f"{name} requires {key}")
             if len(value) > 80:
                 raise ValueError(f"{name} {key} is too long")
             action[key] = value
+        if name == "emote" and action["name"] not in emotes.names():
+            raise ValueError("unknown emote")
         if name == "wait":
             action["seconds"] = max(0.0, min(5.0, float(raw.get("seconds", 1.0))))
         if name == "stop":
@@ -140,18 +147,9 @@ class AutonomyController:
         name = action["action"]
         if name == "observe":
             return {"ok": True, "observed": True}
-        if name == "find":
-            return self.robot.find(action["target"])
-        if name == "go_to":
-            return self.robot.goto(action["target"])
-        if name in {"push", "push_to"} and not self.allow_contact:
-            return {"ok": False, "error": "autonomous contact is disabled"}
-        if name == "push":
-            return self.robot.push(action["target"])
-        if name == "push_to":
-            return self.robot.push_to(action["source"], action["destination"])
-        if name == "emote":
-            return self.robot.emote(action["name"])
+        method, fields = ACTIONS[name]
+        if method:
+            return getattr(self.robot, method)(*(action[field] for field in fields))
         if name == "wait":
             self._stop.wait(action["seconds"])
             return {"ok": not self._stop.is_set(), "waited": action["seconds"]}
@@ -165,8 +163,24 @@ class AutonomyController:
             if result.get(key) is not None
         }
 
-    def _run(self, goal, max_steps):
+    def _run(self, goal, max_steps, routine):
         failures = 0
+        unchanged = 0
+        previous = None
+        person_id = None
+        owner = self.robot.owner
+        token = owner.context.get()
+        expired = threading.Event()
+
+        def expire():
+            with owner.lock:
+                if owner.active is token:
+                    expired.set()
+                    self._stop.set()
+                    self.robot.operator_stop(source="autonomy:deadline")
+        timer = threading.Timer(float(os.getenv("AUTONOMY_MAX_SECONDS", "90")), expire)
+        timer.daemon = True
+        timer.start()
         try:
             state = self.robot.status(force=True)
             edge = state["safety"].get("edge", {})
@@ -194,17 +208,35 @@ class AutonomyController:
                 frame, observation = self._sense()
                 if frame is None:
                     break
-                proposed = self.planner.plan(goal, observation, frame)
+                if routine == "planner":
+                    proposed = self.planner.plan(goal, observation, frame)
+                elif step == 1:
+                    proposed = {"action": "find", "target": "person"}
+                else:
+                    people = [d for d in observation["detections"] if d.get("track_id") == person_id
+                              and d["label"] == "person" and not d.get("ambiguous")]
+                    if len(people) != 1 or abs(people[0]["center"][0] - 0.5) > CENTER_DEADBAND:
+                        self._update(phase="abandoned", error="centered person lost before greeting")
+                        break
+                    proposed = {"action": "emote", "name": "wiggle"}
                 if self._stop.is_set():
                     print("[level3] discarded planner response after stop", flush=True)
                     break
-                action = self._validate(proposed)
+                action = self._validate(proposed, self.allow_contact)
                 captured_at = observation.get("captured_at")
                 if action["action"] not in {"stop", "observe", "wait"} and (
                     captured_at is None or not 0 <= time.time() - captured_at <= self.plan_max_age
                 ):
                     self._update(phase="expired-plan", error="scene expired before dispatch")
                     continue
+                scene = sorted((d["label"], round(d["center"][0], 1), round(d["center"][1], 1))
+                               for d in observation["detections"] if d.get("center"))
+                signature = (action, scene)
+                unchanged = unchanged + 1 if signature == previous else 0
+                previous = signature
+                if unchanged >= 2:
+                    self._update(phase="abandoned", error="repeated action with unchanged scene")
+                    break
                 print(f"[autonomy] step {step}/{max_steps}: {action}", flush=True)
                 self._update(phase="acting", action=action)
                 result = self._execute(action)
@@ -213,8 +245,24 @@ class AutonomyController:
                 trace = self._state.get("trace", []) + [entry]
                 self._update(trace=trace[-20:])
                 failures = failures + 1 if result.get("ok") is False else 0
+                if self._stop.is_set():
+                    break
+                if routine == "greet":
+                    if action["action"] == "find":
+                        person_id = (result.get("detection") or {}).get("track_id")
+                        if result.get("ok") and result.get("centered") and person_id is not None:
+                            continue
+                        self._update(phase="abandoned", error="no centered person")
+                    else:
+                        self.robot.stop(source="autonomy:greet")
+                        stopped = self.robot.status(force=True)["motion"]["direction"] == "stopped"
+                        if result.get("ok") and stopped:
+                            self._update(phase="complete")
+                        else:
+                            self._update(phase="failed", error=result.get("error") or "stop unconfirmed")
+                    break
                 if action["action"] == "stop":
-                    self._update(phase="complete")
+                    self._update(phase="planner-stopped")
                     break
                 if failures >= 3:
                     raise RuntimeError("three consecutive actions failed")
@@ -223,7 +271,11 @@ class AutonomyController:
         except Exception as exc:
             self._update(phase="failed", error=str(exc))
         finally:
+            timer.cancel()
+            timer.join()
             self.robot.stop(source="autonomy:done")
-            if self._stop.is_set() and self._state.get("phase") not in {"complete", "failed"}:
+            if expired.is_set():
+                self._update(phase="time-limit")
+            elif self._stop.is_set():
                 self._update(phase="stopped")
             self._update(running=False)

@@ -263,7 +263,7 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/autonomy/start":
             code, payload = _call_skill(
                 "autonomy-start",
-                lambda: robot.autonomy.start(b.get("goal"), b.get("max_steps", 12)),
+                lambda: robot.autonomy.start(b.get("goal"), b.get("max_steps", 12), b.get("routine", "planner")),
             )
             return self.send(code, payload)
         if p == "/autonomy/stop":

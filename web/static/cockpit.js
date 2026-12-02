@@ -587,7 +587,7 @@ async function pushTargetTo(){
 async function toggleAutonomy(){
   const path = autonomyRunning ? "/autonomy/stop" : "/autonomy/start";
   const goal = ($("autonomyGoal")?.value || "").trim();
-  const out = await post(path, {goal});
+  const out = await post(path, {goal, routine: $("autonomyRoutine").value});
   autonomyRunning = !autonomyRunning && out.ok !== false;
   debugLog("autonomy:toggle", {path, response: out});
   showError(out.error || "");
