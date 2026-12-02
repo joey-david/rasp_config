@@ -147,17 +147,8 @@ class ObjectSkills:
                     det, meta = detect_target_samples(
                         self.robot, label, box_center_x(det["box"]), attempts=3, timeout=1.5, track_id=track
                     )
-                    if (contact or track_id is not None) and (not det or not track or det.get("track_id") != track):
-                        return None, cycle, meta, "contact target lost"
-                    if not det:
-                        if self._stop.is_set():
-                            return None, cycle - 1, meta, "stopped"
-                        self._update(phase="reacquire", seen=False)
-                        found = self.robot.find(target, search_speed=35, max_cycles=5)
-                        det = found.get("detection")
-                        meta = found.get("status", meta)
-                        if not det:
-                            return None, cycle - 1, meta, "target lost"
+                    if not det or not track or det.get("track_id") != track:
+                        return None, cycle, meta, "approach target lost"
 
                 cx = box_center_x(det["box"])
                 error, scale = cx - 0.5, _scale(det)

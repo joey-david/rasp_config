@@ -287,12 +287,14 @@ class PowerGauge:
                 timeout=0.15,
             )
             if after is None:
-                after, _, _, after_err = odometry.capture_gray()
+                return None, after_err or "inconclusive: no fresh post-motion frame"
             shift = odometry.measure_shift(before, after)
             signed_dx = float(shift.get("dx", 0.0))
             score = float(shift.get("score", 0.0))
             fresh = bool(shift.get("fresh")) and score >= CALIBRATE_MIN_SCORE
-            moved = fresh and abs(signed_dx) >= CALIBRATE_MOTION_DX
+            if not fresh:
+                return None, "inconclusive: insufficient visual motion evidence"
+            moved = abs(signed_dx) >= CALIBRATE_MOTION_DX
             return {
                 "power": round(pwr, 1),
                 "direction": dir_sign,

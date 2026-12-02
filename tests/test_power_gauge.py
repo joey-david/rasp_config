@@ -125,6 +125,17 @@ class PowerGaugeTests(unittest.TestCase):
                     self.assertTrue(gauge.observe_pulse("turn", power, 0.0, fresh)["ignored"])
                 self.assertEqual(gauge.min_turn, 35.0)
 
+    def test_uncertain_frame_does_not_increase_probe_power(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            gauge = PowerGauge(path=Path(tmp) / "gauge.json")
+            robot = FakeRobot(gauge)
+            robot.odometry.measure_shift = lambda *_: {"dx": 0, "fresh": False, "score": 0}
+            result = gauge.calibrate(robot, pulse_seconds=.05, settle_seconds=0, pre_settle_seconds=0)
+            self.assertFalse(result["ok"])
+            self.assertIn("inconclusive", result["error"])
+            self.assertEqual(len(robot.movement.commands), 1)
+            self.assertFalse(gauge.path.exists())
+
     def test_same_sign_scene_motion_is_rejected_by_calibrate(self):
         class SceneDriftOdo(FakeOdometry):
             def measure_shift(self, before, after):
