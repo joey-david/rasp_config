@@ -299,8 +299,8 @@ class Handler(BaseHTTPRequestHandler):
             headers = {"X-Captured-At": frame_at, "X-Frame-Id": frame_id}
             return self.send(200, frame, "image/jpeg", headers) if frame else self.send_error(503, "No frame")
         if p == "/snapshot.jpg":
-            frame = robot.snapshot()
-            headers = {"X-Captured-At": robot.camera.frame_at, "X-Frame-Id": robot.camera.frame_id}
+            frame, captured_at, frame_id = robot.camera.snapshot_with_meta()
+            headers = {"X-Captured-At": captured_at, "X-Frame-Id": frame_id}
             return self.send(200, frame, "image/jpeg", headers) if frame else self.send_error(503, "No frame")
         if p == "/stream.mjpg": return self.stream()
         if p == "/health":

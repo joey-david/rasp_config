@@ -16,7 +16,6 @@ Environment=MOTOR_POWER=70
 Environment=MOTOR_PWM_FREQ=1000
 Environment=MOTOR_WATCHDOG_SECONDS=0.75
 Environment=PC_DETECT_URL=http://Joeys-MacBook-Air.local:8081/detect
-Environment=MAX_DETECT_IMGSZ=1920
 Environment=VLM_PLANNER_URL=http://Joeys-MacBook-Air.local:8090/plan
 Environment=AUTONOMY_ALLOW_CONTACT=0
 Environment=EDGE_SAFETY_ENABLED=1

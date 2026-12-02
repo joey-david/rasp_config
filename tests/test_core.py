@@ -11,7 +11,7 @@ from mischief_common.nms import nms
 from perception.receiver import DetectionReceiver
 from perception.odometry.angular import AngularSpeedEstimator
 from perception.odometry.linear import LinearSpeedEstimator
-from perception.vision import capture_detect_all
+from perception.vision import VisionScanner, capture_detect_all
 
 
 class DetectionContractTests(unittest.TestCase):
@@ -232,6 +232,41 @@ class VisualOdometryTests(unittest.TestCase):
 
 
 class CoordinatedVisionTests(unittest.TestCase):
+    def test_busy_background_discards_its_result_and_only_runs_latest_request(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from types import SimpleNamespace
+        robot = SimpleNamespace(perception=SimpleNamespace(error=""))
+        scanner = VisionScanner(robot, hz=.1)
+        busy, release = threading.Event(), threading.Event()
+
+        def capture(_deadline):
+            if not busy.is_set():
+                busy.set()
+                release.wait(2)
+                return b"old", {}, ()
+            return b"new", {}, ()
+
+        with patch.object(scanner, "_capture", side_effect=capture), patch(
+            "perception.vision._ingest", return_value=([], {"frame_id": 2})
+        ) as ingest, ThreadPoolExecutor(2) as pool:
+            scanner.start()
+            try:
+                self.assertTrue(busy.wait(1))
+                with scanner.exclusive():
+                    first = pool.submit(scanner.request, 2)
+                    with scanner._cv:
+                        self.assertTrue(scanner._cv.wait_for(lambda: scanner._pending is not None, 1))
+                    second = pool.submit(scanner.request, 2)
+                    with self.assertRaisesRegex(RuntimeError, "superseded"):
+                        first.result(1)
+                    release.set()
+                    self.assertEqual(second.result(1)[0], b"new")
+                    self.assertEqual(ingest.call_count, 1)
+            finally:
+                release.set()
+                scanner.stop()
+                scanner._thread.join(1)
+
     def test_detection_and_planner_share_one_captured_frame(self):
         class Camera:
             @staticmethod
@@ -264,7 +299,14 @@ class CoordinatedVisionTests(unittest.TestCase):
             "perception.vision._post_jpeg",
             return_value=(reply, timing, {}),
         ) as post:
-            frame, detections, meta = capture_detect_all(robot)
+            robot.vision = VisionScanner(robot)
+            with robot.vision.exclusive():
+                robot.vision.start()
+                try:
+                    frame, detections, meta = capture_detect_all(robot)
+                finally:
+                    robot.vision.stop()
+                    robot.vision._thread.join(1)
         self.assertEqual(frame, b"new-jpeg")
         self.assertEqual(post.call_args.args[3], frame)
         self.assertEqual(detections[0]["label"], "bottle")

@@ -35,9 +35,7 @@ Check it:
 curl http://127.0.0.1:8081/health
 ```
 
-The Pi uses `PC_DETECT_URL`. High-detail skill requests use up to
-`MAX_DETECT_IMGSZ=1920`; the camera still captures at its full still-image
-size.
+The Pi uses `PC_DETECT_URL`. One vision worker submits fresh stream frames for skills and background scans. Contact confirmation uses that same stream so edge monitoring continues.
 
 ## 2. VLM Planner
 
