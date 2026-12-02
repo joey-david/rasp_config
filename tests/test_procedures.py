@@ -62,6 +62,27 @@ class ProcedureTests(unittest.TestCase):
             self.assertEqual(len(lines), 1)
             self.assertEqual(json.loads(lines[0])["id"], "power_gauge")
 
+    def test_benchmarks_need_sustained_observations(self):
+        samples = [dict(sample_at=i/5, seen=True, raw_offset=0, linear=35, height=.4,
+                        track_id="person-1", ref_id="bottle-1", ref_height=.2)
+                   for i in range(7)]
+        def score(mode):
+            return procedures._score_samples(samples, 1.25, mode)["outcome"]
+        self.assertEqual(score("lock"), "passed")
+        samples[-2]["raw_offset"] = .2
+        self.assertEqual(score("lock"), "failed")
+        for sample in samples[-3:]:
+            sample["height"] += .05
+        self.assertEqual(score("follow"), "failed")
+        for sample in samples[-3:]:
+            sample["ref_height"] += .02
+        self.assertEqual(score("follow"), "passed")
+        for sample in samples:
+            sample.pop("ref_id")
+        self.assertEqual(score("follow"), "inconclusive")
+        samples[-1]["veto"] = "edge ahead"
+        self.assertEqual(score("follow"), "vetoed")
+
     def test_follow_procedure_blocks_when_edge_safety_unready(self):
         with tempfile.TemporaryDirectory() as tmp:
             log = Path(tmp) / "procedures.jsonl"

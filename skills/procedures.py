@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from statistics import median
 import threading
 import time
 
@@ -147,6 +148,7 @@ def _step_find(robot, target: str) -> dict:
 
 def _run_sampled_skill(robot, target_fn, status_fn, stop_fn, duration_s: float, step_name: str) -> dict:
     started = time.monotonic()
+    reference = os.getenv("BENCH_REFERENCE_LABEL", "").strip().lower() if step_name == "follow" else ""
     samples = []
     worker = robot.owner.thread(target_fn, name=step_name)
     last_key = None
@@ -156,7 +158,14 @@ def _run_sampled_skill(robot, target_fn, status_fn, stop_fn, duration_s: float, 
             st = status_fn()
             key = (st.get("frame_id"), st.get("cycle"), st.get("turn"), st.get("linear"), st.get("phase"))
             if st.get("running") and key != last_key:
-                samples.append(dict(st))
+                sample = dict(st, sample_at=time.monotonic() - started)
+                if reference and reference != st.get("label"):
+                    refs = [d for d in robot.perception.receiver.current()
+                            if d["label"] == reference and d["frame_id"] == st.get("frame_id")
+                            and d.get("track_id") and not d.get("truncated")]
+                    if len(refs) == 1:
+                        sample.update(ref_height=refs[0]["height"], ref_id=refs[0]["track_id"])
+                samples.append(sample)
                 last_key = key
             _stop.wait(0.05)
     finally:
@@ -164,6 +173,10 @@ def _run_sampled_skill(robot, target_fn, status_fn, stop_fn, duration_s: float, 
         worker.join(timeout=2.0)
 
     elapsed = round(time.monotonic() - started, 2)
+    return _score_samples(samples, elapsed, step_name, _stop.is_set(), worker.is_alive())
+
+
+def _score_samples(samples, elapsed, step_name, cancelled=False, worker_busy=False):
     seen = [s for s in samples if s.get("seen")]
     offsets = [abs(float(s["raw_offset"])) for s in seen if s.get("raw_offset") is not None]
     turns = [float(s["turn"]) for s in seen if s.get("turn")]
@@ -176,9 +189,26 @@ def _run_sampled_skill(robot, target_fn, status_fn, stop_fn, duration_s: float, 
     final_off = round(float(seen[-1]["raw_offset"]), 3) if seen and seen[-1].get("raw_offset") is not None else None
     seen_pct = round(100 * len(seen) / len(samples)) if samples else 0
 
+    centered_since = previous = None
+    longest_gap = 0.0
+    last_visible = 0.0
+    for sample in samples:
+        at = sample["sample_at"]
+        if sample.get("seen"):
+            longest_gap = max(longest_gap, at - last_visible)
+            last_visible = at
+        if not sample.get("seen") or abs(sample.get("raw_offset", 1)) > lock_skill.TURN_DEADBAND:
+            centered_since = None
+        elif centered_since is None or previous is None or at - previous > .45:
+            centered_since = at
+        previous = at
+    longest_gap = max(longest_gap, elapsed - last_visible)
+    fresh_end = bool(samples and samples[-1].get("seen") and elapsed - samples[-1]["sample_at"] <= .45)
+    held = previous - centered_since if fresh_end and centered_since is not None else 0.0
+    outcome = "failed"
     if step_name == "lock":
-        ok = bool(samples and samples[-1].get("seen") and final_off is not None
-                  and abs(final_off) <= lock_skill.TURN_DEADBAND)
+        if held >= .5:
+            outcome = "passed"
         summary = (
             f"{elapsed}s · seen {seen_pct}% · mean off {mean_off} · final {final_off} · {reversals} rev"
             if seen
@@ -186,7 +216,20 @@ def _run_sampled_skill(robot, target_fn, status_fn, stop_fn, duration_s: float, 
         )
     else:
         dh = round(heights[-1] - heights[0], 3) if len(heights) >= 2 else 0.0
-        ok = bool(samples and samples[-1].get("seen") and heights and fwd_pulses and dh > 0)
+        paired = [s for s in seen if s.get("ref_id") and s.get("height") and s.get("track_id")]
+        # Disjoint three-frame windows suppress one-frame box jitter.
+        if len(paired) < 6 or len({(s["ref_id"], s["track_id"]) for s in paired}) != 1:
+            outcome = "inconclusive"
+        elif fresh_end and paired[0]["sample_at"] <= 1 and elapsed - paired[-1]["sample_at"] <= .45:
+            growth = []
+            for field in ("height", "ref_height"):
+                first = median(s[field] for s in paired[:3])
+                last = median(s[field] for s in paired[-3:])
+                growth.append(last >= first * 1.05)
+            if fwd_pulses and all(growth):
+                outcome = "passed"
+        else:
+            outcome = "inconclusive"
         veto_note = f" · veto:{vetoes[-1]}" if vetoes else ""
         summary = (
             f"{elapsed}s · fwd {fwd_pulses} turn {turn_pulses} · {reversals} rev · dh {dh:+.2f}{veto_note}"
@@ -194,9 +237,18 @@ def _run_sampled_skill(robot, target_fn, status_fn, stop_fn, duration_s: float, 
             else f"{elapsed}s · target not seen"
         )
 
+    if cancelled:
+        outcome = "cancelled"
+    elif worker_busy:
+        outcome = "inconclusive"
+    elif vetoes:
+        outcome = "vetoed"
     return {
         "step": step_name,
-        "ok": ok and not _stop.is_set(),
+        "ok": outcome == "passed",
+        "outcome": outcome,
+        "centered_s": round(held, 3),
+        "max_visibility_gap_s": round(longest_gap, 3),
         "elapsed_s": elapsed,
         "samples": len(samples),
         "seen_pct": seen_pct,
@@ -208,7 +260,7 @@ def _run_sampled_skill(robot, target_fn, status_fn, stop_fn, duration_s: float, 
         "height_start": round(heights[0], 3) if heights else None,
         "height_end": round(heights[-1], 3) if heights else None,
         "veto": vetoes[-1] if vetoes else "",
-        "summary": summary,
+        "summary": f"{outcome} · {summary}",
     }
 
 

@@ -194,3 +194,5 @@ ROBOT_FOLLOW_TARGET='visible label' ROBOT_GOTO_TARGET='safe visible label' \
 
 Contact stays off unless the test area contains a safe movable object. To test
 it, also set `ROBOT_CONTACT_TESTS=1` and `ROBOT_PUSH_TARGET`.
+
+For the follow benchmark, set `BENCH_REFERENCE_LABEL` to a supported class distinct from the target and place one stationary example beside the stationary target, at similar depth. The runner compares the median heights in the first and last three paired frames, requiring both to grow by at least 5%. An absent reference makes the trial inconclusive. The lock benchmark requires at least 0.5 s of centered observations at the end, with no gap over 0.45 s. These are image-based acceptance criteria; measure actual travel separately on the rig.

@@ -34,13 +34,13 @@
 
 ### First — ownership, stopping and support
 
-- [ ] HTTP checks skill ownership before dispatch, UDP calls RobotAPI directly, and a pending worker can clear its own stop event after cancellation. Give RobotAPI one action owner with a generation number. Acquire before starting work, inherit it for nested skills, revoke before stopping, and validate at the final wheel write. Replay stop during startup, inference and nested skill entry. See `web/web_interface.py`, `hardware/motion_udp.py`, `skills/runtime.py`.
+- [~] RobotAPI validates revocable ownership on each write, including inherited worker context. Offline replay covers delayed writes and stale cleanup during operator takeover. Verify service teardown and nested startup cancellation races.
 - [x] Scope ordered HTTP and UDP motion to a server-issued session. Stop ignores sequence and revokes the session. Offline replay covers reconnect, reordered packets and late movement after stop. See `RobotAPI.manual_command` and `tests/test_motion_owner.py`.
 - [x] The monitor publishes and enforces the verdict under the same lock as the wheel command. A fake-camera replay checks that a waiting command sees the new veto. See `RobotAPI._velocity`, `safety.enforce`, `Motion.tank`.
 - [x] The monitor takes the grayscale frame and timestamp together. Commands read its completed verdict and require a fresh, ready frame for forward movement. See `hardware/safety/danger.py` and `hardware/safety/safety.py`.
 - [ ] A forward-facing texture cue covers only part of the support surface. Reverse and pivot bypass the forward veto, and the chassis corners sweep outside the camera strip. Define allowed motion from observed support and measured stopping distance. Test corners, glare, shadows and low-texture surfaces on a restrained rig. If the required area remains unobservable, restrict tabletop motion or add a downward sensor.
-- [ ] The software watchdog uses wall time and shares the motor process. Use monotonic command expiry, reject nonfinite inputs at the motor boundary, and verify what the driver does if the process hangs or loses power. Require an independent motor timeout if the wheels can stay energized. See `hardware/motion.py`, `hardware/motors.py`.
-- [ ] A partial GPIO write can leave the driver active before Motion records the failed command. Disable standby on write failure, latch the fault and require an explicit re-arm. Inject backend failures on each wheel write and verify the enable line on hardware. See `Motors.drive` and `Motion.tank`.
+- [~] Monotonic watchdog expiry and nonfinite-command rejection pass offline tests. Measure residual travel and driver behavior after process or power loss on the rig.
+- [~] A failed wheel write latches a driver fault and attempts to lower standby. Fake GPIO tests cover both channels and restart-only re-arm. Verify the actual standby line under fault.
 - [x] SSH forwards the localhost control cockpit. LAN HTTP is read-only, UDP binds loopback, and the HTTP handler rejects foreign origins, invalid JSON and oversized commands before dispatch. See `tests/test_web_routes.py`.
 
 ### Next — one observation and one motion result
@@ -66,8 +66,8 @@
 ### Make the design diagnosable and deployable
 
 - [x] GET odometry reads a frame-produced estimate. GET /api/motion/events?after=N returns wheel writes, stops, watchdog expiry and overflow since a cursor. Detector timings distinguish queue, compute, server and HTTP round trip.
-- [ ] A final centered sample or any positive box-height change can pass a benchmark despite oscillation or target motion. Score sustained center time, reversals, visibility gaps and displacement against a stationary reference. Report vetoes, cancellations and inconclusive trials separately. Compare matched starts, surfaces and battery states. See `skills/procedures.py`.
+- [~] Bench scoring requires sustained center time or matched target/reference growth. It reports visibility gaps, reversals, vetoes and interruptions. Repeat matched physical trials to validate the image-based thresholds and measure travel.
 - [ ] Shared requirements mix Pi GPIO, Mac model tooling and planner packages. The detector launcher and shared requirements even select different Transformers ranges. Split dependencies by executable, pin tested environments and expose model/version/config in health responses. See `requirements.txt`, `bin/start-pc-inference.sh`, `bin/start-vlm-inference.sh`.
-- [ ] Deployment syncs live directories, removes files under the Pi home and verifies only service activity. Stage a versioned release outside user data, validate imports/config, stop motion, switch releases atomically and check a fresh frame, safety state and zero wheel duty. Keep credentials out of remote command arguments. See `bin/deploy-pi.sh`, `systemd/mischief-bot.service`.
+- [~] Versioned release activation validates imports, stops motion, switches atomically and waits for fresh camera, ready safety and stopped wheels. Simulated activation/rollback passed. Verify the service migration on the Pi.
 
 **First end-to-end acceptance run.** Delay a detection, revoke the skill, then deliver the detection while a new manual owner is active. The old skill must issue zero accepted wheel writes and must never stop the new owner in its cleanup. Next measure physical stop distance on the supported surfaces. Only then compare tracking on matched runs and score one complete find–center–emote routine. Keep contact disabled until its separate physical checks pass.
