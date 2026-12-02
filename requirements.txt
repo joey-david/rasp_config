@@ -3,4 +3,3 @@ PyYAML>=6.0
 lgpio>=0.2.2.0; sys_platform == "linux"
 numpy>=1.26
 opencv-python-headless>=4.9
-evdev>=1.4.0; sys_platform == "linux"

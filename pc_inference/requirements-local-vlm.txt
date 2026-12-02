@@ -1,2 +1,4 @@
 -r requirements-planner.txt
-mlx-vlm>=0.6.7
+mlx-vlm==0.8.2
+mlx==0.32.5
+transformers==5.25.0

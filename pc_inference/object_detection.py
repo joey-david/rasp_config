@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import io
+from importlib.metadata import version
+import platform
 import json
 import threading
 import time
@@ -99,7 +101,8 @@ def serve(args):
                 return self.send_error(404)
             json_response(self, 200, {
                 "ok": True, "model": detector.model, "device": detector.device,
-                "imgsz": detector.imgsz, "labels": list(detector.class_ids),
+                "python": platform.python_version(), "versions": {p: version(p) for p in ("ultralytics", "torch", "Pillow")},
+                "confidence": detector.conf, "imgsz": detector.imgsz, "labels": list(detector.class_ids),
             })
 
         def resolve_label(self, parsed, word=None):

@@ -4,9 +4,12 @@
 import argparse
 import base64
 import io
+from importlib.metadata import version
+import platform
 import json
 import os
 import urllib.request
+import time
 
 from fastapi import FastAPI, Header, HTTPException
 from PIL import Image
@@ -53,6 +56,7 @@ class VLM:
             return {"action": "stop", "reason": "mock planner smoke test complete"}
         if not self.model:
             raise RuntimeError("VLM_MODEL is required")
+        deadline = time.monotonic() + request.timeout_seconds
         content = [{"type": "text", "text": json.dumps({
             "goal": request.goal, "observation": request.observation
         }, separators=(",", ":"))}]
@@ -78,8 +82,13 @@ class VLM:
             f"{self.base_url}/chat/completions",
             data=json.dumps(body).encode(), method="POST", headers=headers,
         )
-        with urllib.request.urlopen(req, timeout=request.timeout_seconds) as response:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("planning budget exhausted preparing image")
+        with urllib.request.urlopen(req, timeout=remaining) as response:
             out = json.loads(response.read().decode())
+        if time.monotonic() >= deadline:
+            raise TimeoutError("expired model response")
         content = out["choices"][0]["message"]["content"]
         if isinstance(content, list):
             content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
@@ -97,8 +106,24 @@ def create_app(mock=False):
             "mock": vlm.mock,
             "model": vlm.model,
             "base_url": vlm.base_url,
-            "image_max_side": vlm.image_max_side,
+            "image_max_side": vlm.image_max_side, "max_tokens": vlm.max_tokens,
+            "python": platform.python_version(), "versions": {p: version(p) for p in ("fastapi", "Pillow")},
         }
+
+    @app.get("/ready")
+    def ready():
+        if vlm.mock:
+            return {"ok": True, "mock": True}
+        headers = {"Authorization": f"Bearer {vlm.api_key}"} if vlm.api_key else {}
+        try:
+            req = urllib.request.Request(f"{vlm.base_url}/models", headers=headers)
+            with urllib.request.urlopen(req, timeout=2) as response:
+                models = json.load(response)["data"]
+            if vlm.model and any(m.get("id") == vlm.model for m in models):
+                return {"ok": True, "model": vlm.model}
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        raise HTTPException(status_code=503, detail="configured model unavailable")
 
     @app.post("/plan")
     def plan(request: PlanRequest, authorization: str | None = Header(default=None)):
