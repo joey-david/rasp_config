@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 import math
 import os
 import threading
@@ -42,7 +43,6 @@ class Motion:
         self,
         backend: Motors | None = None,
         power_cap: float | None = None,
-        observer=None,
     ):
         if backend is None and Motors is None:
             raise RuntimeError("lgpio is unavailable; pass a motor backend")
@@ -57,7 +57,9 @@ class Motion:
         self.turning = "not"
         configured_cap = os.getenv("MOTOR_POWER", "100") if power_cap is None else power_cap
         self.power = clamp(configured_cap, 0.0, 100.0)
-        self.observer = observer
+        self._events = deque(maxlen=256)
+        self._event_id = 0
+        self._action_id = None
 
         # last command time for watchdog, and last log time for status changes
         self._last_cmd = time.monotonic()
@@ -67,13 +69,28 @@ class Motion:
         self._stop = threading.Event()
         threading.Thread(target=self._watchdog, daemon=True).start()
 
-    def _notify(self, linear: float, angular: float) -> None:
-        if not self.observer:
-            return
-        try:
-            self.observer(linear, angular)
-        except Exception as exc:
-            print(f"[motion] observer error: {exc}", flush=True)
+    def _record(self, source, requested, applied, veto=None):
+        self._event_id += 1
+        self._events.append({
+            "event_id": self._event_id, "action_id": self._action_id,
+            "at": time.monotonic(), "source": source, "requested": requested,
+            "applied": applied, "veto": veto,
+            "expires_at": self._last_cmd + WATCHDOG_SECONDS if applied and any(applied) else None,
+        })
+
+    def record_shift(self, event_id, shift):
+        """Attach an observed image shift to the command that produced the pulse."""
+        with self._lock:
+            for event in reversed(self._events):
+                if event["event_id"] == event_id:
+                    event["observed_shift"] = dict(shift)
+                    return
+
+    def events(self, after=0):
+        with self._lock:
+            return {"latest": self._event_id,
+                    "truncated": bool(self._events and after < self._events[0]["event_id"] - 1),
+                    "events": [dict(e) for e in self._events if e["event_id"] > after]}
 
     def _remember(self, left: float, right: float) -> None:
         self.left = round(clamp(left), 1)
@@ -97,7 +114,7 @@ class Motion:
             None if (self.left or self.right) else self._idle_since or time.monotonic()
         )
 
-    def tank(self, left: float, right: float) -> dict:
+    def tank(self, left: float, right: float, *, source="tank", action_id=None, veto=None) -> dict:
         """Drive the left and right motors immediately.
 
         Args:
@@ -108,6 +125,9 @@ class Motion:
             Current motion status.
         """
         # Scale both wheels together so steering survives the power cap.
+        requested = (float(left), float(right))
+        if veto:
+            left = right = 0.0
         peak = max(abs(float(left)), abs(float(right)))
         if peak > self.power > 0:
             left, right = left * self.power / peak, right * self.power / peak
@@ -115,19 +135,22 @@ class Motion:
         right = round(clamp(right, -self.power, self.power), 1)
 
         with self._lock:
+            if action_id is not None:
+                self._action_id = action_id
             self._last_cmd = time.monotonic()
             if left or right or self.left or self.right:
                 try:
                     self.backend.drive(left, right)
                 except Exception as e:
                     print(f"[motion] drive error: {e}", flush=True)
+                    self._record(source, requested, None, str(e))
                     self.backend.last = (None, None)  # force backend retry next time
                     raise
             self._remember(left, right)
-            self._notify(self.linear, self.angular)
+            self._record(source, requested, (left, right), veto)
             return self.status()
 
-    def set_velocity(self, linear: float, angular: float) -> dict:
+    def set_velocity(self, linear: float, angular: float, **context) -> dict:
         """Drive using normalized linear/angular commands.
 
         Args:
@@ -135,11 +158,11 @@ class Motion:
             angular: Turn command from -100.0 to 100.0.
                 Positive turns right, negative turns left.
         """
-        return self.tank(linear + angular, linear - angular)
+        return self.tank(linear + angular, linear - angular, **context)
 
-    def stop(self) -> dict:
+    def stop(self, source="stop") -> dict:
         """Stop both motors immediately."""
-        return self.tank(0, 0)
+        return self.tank(0, 0, source=source)
 
     def close(self) -> None:
         """Stop watchdog and release the motor backend."""
@@ -149,7 +172,7 @@ class Motion:
                 self.backend.drive(0, 0)
             self._remember(0, 0)
             self.backend.close()
-            self._notify(0, 0)
+            self._record("close", (0, 0), (0, 0))
 
     def release(self) -> None:
         """Release GPIO after the motors are already stopped."""
@@ -178,7 +201,7 @@ class Motion:
                     self._idle_since = time.monotonic()
                 if stale and moving:
                     try:
-                        self.stop()
+                        self.stop(source="watchdog")
                     except Exception as exc:
                         print(f"[motion] watchdog stop failed: {exc}", flush=True)
 
@@ -187,6 +210,7 @@ class Motion:
         with self._lock:
             backend = self.backend.status()
             return {
+                "event_id": self._event_id,
                 "left": self.left,
                 "right": self.right,
                 "speed": self.speed,

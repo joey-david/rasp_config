@@ -173,5 +173,7 @@ def timed_velocity(
         if after_gray is not None:
             shift = odometry.measure_shift(before_gray, after_gray)
             power_cap = getattr(getattr(robot, "motion", None), "power", None)
+            if result and result.get("event_id") is not None:
+                robot.motion.record_shift(result["event_id"], shift)
             gauge.observe_pulse(axis, abs(angular), shift["dx"], shift["fresh"], power_cap=power_cap)
     return result

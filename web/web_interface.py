@@ -9,7 +9,7 @@ import subprocess
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -291,6 +291,12 @@ class Handler(BaseHTTPRequestHandler):
                 "procedure": procedure_status(),
             }
             return self.send(200, status)
+        if p == "/api/motion/events":
+            try:
+                after = int(parse_qs(urlparse(self.path).query).get("after", ["0"])[0])
+            except ValueError:
+                return self.send(400, {"error": "invalid event cursor"})
+            return self.send(200, robot.motion.events(after))
         if p == "/api/detections": return self.send(200, robot.perception.status())
         if p == "/api/autonomy": return self.send(200, robot.autonomy.status())
         if p == "/api/odometry": return self.send(200, robot.odometry.status())

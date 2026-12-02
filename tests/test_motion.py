@@ -36,14 +36,19 @@ class MotionTests(unittest.TestCase):
         finally:
             motion.close()
 
-    def test_observer_receives_actual_commands_and_stop(self):
-        seen = []
-        motion = Motion(FakeMotors(), observer=lambda linear, angular: seen.append((linear, angular)))
+    def test_events_keep_applied_pulse_and_stop_between_polls(self):
+        motion = Motion(FakeMotors())
         try:
-            motion.set_velocity(35, 10)
+            motion.set_velocity(35, 10, action_id=7)
             motion.stop()
             self.assertEqual(motion.backend.last, (0, 0))
-            self.assertEqual(seen[:2], [(35.0, 10.0), (0.0, 0.0)])
+            start, end = motion.events()["events"]
+            motion.record_shift(start["event_id"], {"fresh": True, "dx": 2})
+            self.assertEqual(motion.events()["events"][0]["observed_shift"]["dx"], 2)
+            self.assertEqual(start["applied"], (45, 25))
+            self.assertEqual(end["applied"], (0, 0))
+            self.assertEqual((start["action_id"], end["action_id"]), (7, 7))
+            self.assertEqual(motion.events(start["event_id"])["events"], [end])
         finally:
             motion.close()
 

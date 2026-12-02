@@ -134,7 +134,7 @@ class RobotAPI:
         self.key_turn_target = 0
         self._status_at = 0.0
         was_moving = bool(self.motion.left or self.motion.right)
-        out = self.motion.stop()
+        out = self.motion.stop(source=source)
         if was_moving:
             self._last_trace_command = None
         if was_moving and source not in {"web", "http"}:
@@ -147,14 +147,16 @@ class RobotAPI:
             return self.stop(seq=seq, source=source)
 
     def _safety_stop(self):
-        out = self.motion.stop()
+        out = self.motion.stop(source="edge-safety")
         self._last_trace_command = None
         return out
 
     def _velocity(self, linear, angular, source="unknown"):
         if not command_allowed(self, linear):
-            self._safety_stop()
-            return {**self.motion.status(), "ok": False, "veto": safety_status()["last_veto"]}
+            veto = safety_status()["last_veto"]
+            self._last_trace_command = None
+            out = self.motion.set_velocity(linear, angular, source=source, action_id=self.owner.generation, veto=veto)
+            return {**out, "ok": False, "veto": veto}
         trace = (source, round(float(linear), 1), round(float(angular), 1))
         if source not in {"web", "http"} and trace != self._last_trace_command:
             print(
@@ -163,7 +165,7 @@ class RobotAPI:
                 flush=True,
             )
         self._last_trace_command = trace
-        out = self.motion.set_velocity(linear, angular)
+        out = self.motion.set_velocity(linear, angular, source=source, action_id=self.owner.generation)
         return {**out, "ok": True}
 
     # see video/script/curve_turn_tweak.png for new logic
@@ -225,7 +227,7 @@ class RobotAPI:
         self.control = {"mode": "manual", "keys": "", "source": source}
         linear = (float(left) + float(right)) / 2
         if command_allowed(self, linear):
-            self.motion.tank(left, right)
+            self.motion.tank(left, right, source=source, action_id=self.owner.generation)
         else:
             self._safety_stop()
         return self.drive_status()

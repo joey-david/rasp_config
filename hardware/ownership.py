@@ -9,6 +9,7 @@ import secrets
 class MotionOwner:
     def __init__(self):
         self.lock = threading.RLock()
+        self.generation = 0
         self.context = ContextVar("motion_owner", default=None)
         self.active = None
         self.name = None
@@ -20,6 +21,7 @@ class MotionOwner:
             if self.active is not None:
                 return None
             self.manual = None
+            self.generation += 1
             self.active = object()
             self.name = name
             self.workers = 1
@@ -29,6 +31,7 @@ class MotionOwner:
         with self.lock:
             if self.active is not None:
                 return None
+            self.generation += 1
             self.manual = secrets.token_urlsafe(24)
             return self.manual
 
