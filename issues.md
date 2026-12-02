@@ -24,7 +24,7 @@
 ## L3 — Autonomous decisions
 
 - [x] Removed command-derived landmark positions. The planner gets dated image-space sightings.
-- [ ] A delayed planner reply can dispatch an action after its observation is obsolete.
+- [x] Expired or changed target observations prevent planner movement dispatch in offline replay.
 
 ## Architecture review · 2026-11-28 · revision 227cdad
 
@@ -34,11 +34,11 @@
 
 ### First — ownership, stopping and support
 
-- [~] RobotAPI validates revocable ownership on each write, including inherited worker context. Offline replay covers delayed writes and stale cleanup during operator takeover. Verify service teardown and nested startup cancellation races.
+- [x] RobotAPI revokes ownership before stopping. Fake-backend tests cover delayed inference, stale cleanup, nested startup after takeover, and writes after shutdown. See `tests/test_motion_owner.py`.
 - [x] Scope ordered HTTP and UDP motion to a server-issued session. Stop ignores sequence and revokes the session. Offline replay covers reconnect, reordered packets and late movement after stop. See `RobotAPI.manual_command` and `tests/test_motion_owner.py`.
 - [x] The monitor publishes and enforces the verdict under the same lock as the wheel command. A fake-camera replay checks that a waiting command sees the new veto. See `RobotAPI._velocity`, `safety.enforce`, `Motion.tank`.
 - [x] The monitor takes the grayscale frame and timestamp together. Commands read its completed verdict and require a fresh, ready frame for forward movement. See `hardware/safety/danger.py` and `hardware/safety/safety.py`.
-- [ ] A forward-facing texture cue covers only part of the support surface. Reverse and pivot bypass the forward veto, and the chassis corners sweep outside the camera strip. Define allowed motion from observed support and measured stopping distance. Test corners, glare, shadows and low-texture surfaces on a restrained rig. If the required area remains unobservable, restrict tabletop motion or add a downward sensor.
+- [~] Tabletop or unknown support now vetoes forward, backward and pivot commands. The floor and restrained modes retain forward edge monitoring. Measure coverage and stopping distance at corners, under glare and on low-texture surfaces before enabling any unrestricted tabletop mode.
 - [~] Monotonic watchdog expiry and nonfinite-command rejection pass offline tests. Measure residual travel and driver behavior after process or power loss on the rig.
 - [~] A failed wheel write latches a driver fault and attempts to lower standby. Fake GPIO tests cover both channels and restart-only re-arm. Verify the actual standby line under fault.
 - [x] SSH forwards the localhost control cockpit. LAN HTTP is read-only, UDP binds loopback, and the HTTP handler rejects foreign origins, invalid JSON and oversized commands before dispatch. See `tests/test_web_routes.py`.
@@ -49,25 +49,25 @@
 - [x] Removed the skill still-capture path. Contact and planning use the uninterrupted camera stream. Camera startup errors retry on the camera worker.
 - [x] One detector worker serves a single pending request slot. Newer skill requests supersede queued work, stale replies expire, and background scans run only while idle. The delayed-detector test in `tests/test_core.py` checks dispatch and publication order.
 - [x] Skills, planning and telemetry consume receiver-enriched detections. Historical sightings carry frame time and image-space positions. Removed both redundant map representations.
-- [ ] Label plus horizontal proximity loses identity at crossings, and semantic resolution always chooses a nearest supported class. Bind a target to an observation, track spatial continuity across a short gap, and report ambiguity or unsupported labels. Require reacquisition before approach or contact. Replay two people crossing and an unknown object name. See `select_target`, `skills/lock_on.py`, `pc_inference/resolve_label.py`.
+- [x] The receiver retains one-to-one box tracks across short gaps and drops ambiguous crossings. Label aliases must resolve to a supported class. Selected tracks bind lock, follow, approach and contact. See `test_core.py`, `test_label_resolver.py`, `test_autonomy.py` and `test_contact.py`.
 - [~] The wheel writer records requested and applied duties, veto, owner generation and monotonic expiry. Pure-turn gauge pulses attach observed image shift to their command ID. Independent physical displacement still requires the rig.
-- [ ] A scene shift after a pulse can come from target motion, and repeated failed probes can push the working floor upward. Treat calibration as a stationary-scene experiment, keep confirmed floors per axis, and report inconclusive measurements. Characterize each wheel, direction, load and surface before introducing battery compensation. See `skills/power_gauge.py`, `skills/runtime.py`, `perception/odometry/runtime.py`.
+- [~] Calibration requires a confident fresh post-pulse frame and opposite signed motion on confirmation. Inconclusive probes stop the ramp. Only a confirmed floor is saved, per axis. Measure each wheel and direction under matched load, battery and surface conditions before fitting compensation.
 - [x] Find, lock-on, follow pivots, object skills and emotes share the bounded pulse helper. Object centering uses the same turn floor and duration law. Removed unused stuck-bonus and rotation-setpoint code. See `skills/runtime.py`.
 - [~] Offline tests cover camera-only shift, independent object shift, missing floor texture and overlapping boxes at different support heights. Contact skills now check identity, a configured movable label and visual displacement after each pulse. Physical contact and displacement on actual surfaces still need measurement. Original finding: box height, bottom-edge proximity and two-dimensional overlap do not establish contact or arrival. Restrict push to an allowed movable object, stop on loss of identity or support, and verify object displacement relative to the scene after each push. Treat target loss near the bumper as unknown. Test foreground/background overlap and a stationary object while the camera moves. See `ObjectSkills._approach`, `push`, `_push_toward`.
 
 ### Then — bounded autonomy for a prankster robot
 
-- [ ] A successful planner response can outlive its scene. Include observation revision, action deadline and preconditions in the proposal. Recheck them on the Pi before dispatch. Exercise a moved target, expired observation and operator stop while the planner is busy. See `AutonomyController._sense`, `_run`, `RemotePlanner.plan`.
-- [ ] Planner, prompt, capability advertisement, validation and execution each encode action semantics. Generate the advertised schema from a single registry of enabled Pi skills, argument limits, preconditions and result types. Omit disabled contact actions and advertise bounded follow only when its loss and stop behavior pass. See `autonomy/controller.py`, `pc_inference/vlm_server.py`.
+- [x] The Pi records the source frame, enforces an age budget, and requires a newer frame with the same unambiguous overlapping target before approach, contact or bounded follow. Replay covers motion during planning, expiry and cancellation. See `tests/test_autonomy.py`.
+- [x] The Pi advertises, validates and dispatches from `ACTIONS`. The shim directs the model to the supplied capabilities. Contact and eight-cycle follow have separate opt-ins. Enable planner follow only after physical target-loss and stop tests.
 - [x] Free-form planner stop reports `planner-stopped`. The operator can select find–center–wiggle once. The Pi checks the same centered person again, the emote result and stopped wheel commands. A wall-time limit revokes motion, and repeated actions in an unchanged scene end the run as abandoned. Fake-planner tests cover these outcomes. Physical interaction still needs a bench run.
-- [ ] Planning waits synchronously for a remote call, with a default 60 s Pi timeout and 120 s upstream timeout. Propagate one end-to-end deadline, cancel or discard expired upstream work, and expose planner availability independently of camera, detector and manual control. On loss of inference, let active visual motion expire locally. See `autonomy/remote.py`, `pc_inference/vlm_server.py`.
+- [x] Pi and shim propagate the remaining planning budget and discard expired output. `/health` checks the shim and `/ready` checks model discovery. Releasing a blocked planner after stop issues no movement in replay. Model discovery alone does not verify response quality.
 - [x] Replaced the 120 s landmark map with last-seen centers, frame ID and age per label. Sightings expire at read time, even if the detector goes offline. See `DetectionReceiver.sightings` and `SightingTests`.
 
 ### Make the design diagnosable and deployable
 
 - [x] GET odometry reads a frame-produced estimate. GET /api/motion/events?after=N returns wheel writes, stops, watchdog expiry and overflow since a cursor. Detector timings distinguish queue, compute, server and HTTP round trip.
 - [~] Bench scoring requires sustained center time or matched target/reference growth. It reports visibility gaps, reversals, vetoes and interruptions. Repeat matched physical trials to validate the image-based thresholds and measure travel.
-- [ ] Shared requirements mix Pi GPIO, Mac model tooling and planner packages. The detector launcher and shared requirements even select different Transformers ranges. Split dependencies by executable, pin tested environments and expose model/version/config in health responses. See `requirements.txt`, `bin/start-pc-inference.sh`, `bin/start-vlm-inference.sh`.
+- [~] Detector, planner shim, optional local VLM and Pi dependencies are separate. Pinned Mac detector ran on MPS; pinned shim readiness and MLX launcher flags passed. Qualify Pi system packages against the installed camera/GPIO image and record those versions on the rig.
 - [~] Versioned release activation validates imports, stops motion, switches atomically and waits for fresh camera, ready safety and stopped wheels. Simulated activation/rollback passed. Verify the service migration on the Pi.
 
 **First end-to-end acceptance run.** Delay a detection, revoke the skill, then deliver the detection while a new manual owner is active. The old skill must issue zero accepted wheel writes and must never stop the new owner in its cleanup. Next measure physical stop distance on the supported surfaces. Only then compare tracking on matched runs and score one complete find–center–emote routine. Keep contact disabled until its separate physical checks pass.
