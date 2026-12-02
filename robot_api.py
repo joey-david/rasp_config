@@ -17,7 +17,6 @@ from perception.camera import Camera
 from perception.odometry.runtime import RobotOdometry
 from perception.remote import RemotePerception
 from perception.vision import VisionScanner
-from skills.runtime import centering_turn
 from skills import emotes
 from skills import find as find_skill
 from skills import follow as follow_skill
@@ -33,20 +32,6 @@ class SkillMovement:
 
     def __init__(self, robot):
         self.robot = robot
-
-    @staticmethod
-    def clamp(x, lo, hi):
-        return max(lo, min(hi, float(x)))
-
-    def turn(self, err, kp, deadband, stop_deadband, min_turn, max_turn):
-        if abs(err) <= max(deadband, stop_deadband):
-            return 0.0
-        return centering_turn(err, min_turn, max_turn)
-
-    def with_stuck_bonus(self, turn, err, bonus, max_turn):
-        if not turn or not bonus:
-            return turn
-        return self.clamp(turn + (bonus if err > 0 else -bonus), -max_turn, max_turn)
 
     def set_velocity(self, linear, angular, seq=None, source="skill"):
         return self.robot.set_velocity(linear, angular, seq=seq, source=source)

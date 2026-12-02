@@ -144,19 +144,21 @@ def timed_velocity(
     deadline = time.monotonic() + duration
     result = None
     vetoed = False
-    while not stop_event.is_set():
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            break
-        result = robot.movement.set_velocity(linear, angular, source=source)
-        if result and result.get("ok") is False:
-            vetoed = True
-            break
-        if stop_event.wait(min(refresh_seconds, remaining)):
-            break
-    robot.movement.stop(source=source)
+    try:
+        while not stop_event.is_set():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            result = robot.movement.set_velocity(linear, angular, source=source)
+            if result and result.get("ok") is False:
+                vetoed = True
+                break
+            if stop_event.wait(min(refresh_seconds, remaining)):
+                break
+    finally:
+        robot.movement.stop(source=source)
     if settle_seconds and not stop_event.is_set():
-        time.sleep(settle_seconds)
+        stop_event.wait(settle_seconds)
 
     if before_gray is not None and not vetoed and not stop_event.is_set():
         stop_id = before_id or 0

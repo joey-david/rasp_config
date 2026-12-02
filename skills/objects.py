@@ -12,8 +12,8 @@ from perception.vision import (
     detect_target_samples,
     resolve_label,
 )
-from skills.runtime import forward_bounds, turn_bounds
-from skills.tuning import FORWARD_MIN, TURN_KP, TURN_MAX, TURN_MIN
+from skills.runtime import centering_turn, forward_bounds, timed_velocity, turn_bounds, turn_pulse_seconds
+from skills.tuning import FORWARD_MIN, TURN_MAX, TURN_MIN
 
 FORWARD_POWER = FORWARD_MIN
 SETTLE_SECONDS = 0.15
@@ -81,22 +81,18 @@ class ObjectSkills:
             f"duration={seconds:.2f}s",
             flush=True,
         )
-        result = self.robot.set_velocity(linear, angular, source=f"level2:{phase}")
-        if result.get("ok") is False:
-            return False, result.get("veto", "motion vetoed")
-        self._stop.wait(seconds)
-        self.robot.stop(source=f"level2:{phase}")
-        if not self._stop.is_set():
-            self._stop.wait(SETTLE_SECONDS)
-        return not self._stop.is_set(), ""
+        result = timed_velocity(self.robot, self._stop, linear, angular, seconds,
+                                f"level2:{phase}", settle_seconds=SETTLE_SECONDS)
+        if self._stop.is_set():
+            return False, "stopped"
+        if result is None or result.get("ok") is False:
+            return False, (result or {}).get("veto") or "motion rejected"
+        return True, ""
 
     def _turn_pulse(self, error):
-        min_turn, max_turn = turn_bounds(self.robot, TURN_MIN, TURN_MAX)
-        turn = self.robot.movement.turn(
-            error, TURN_KP, CENTER_TOLERANCE, 0.015, min_turn, max_turn
-        )
-        seconds = max(0.10, min(0.28, abs(error) * 0.72))
-        return self._pulse(0, turn, seconds, "centering")
+        floor, cap = turn_bounds(self.robot, TURN_MIN, TURN_MAX)
+        turn = centering_turn(error, floor, cap, CENTER_TOLERANCE)
+        return self._pulse(0, turn, turn_pulse_seconds(error), "centering")
 
     def _forward_power(self):
         return forward_bounds(self.robot, FORWARD_POWER)[0]
