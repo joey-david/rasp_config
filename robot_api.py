@@ -2,6 +2,7 @@
 
 import time
 import math
+import os
 
 from autonomy import AutonomyController
 from hardware.ownership import MotionOwner, owned_write
@@ -52,6 +53,7 @@ class SkillMovement:
 
 class RobotAPI:
     def __init__(self):
+        self.motion_surface = os.getenv("MOTION_SURFACE", "tabletop")
         self.owner = MotionOwner()
         self.camera = Camera()
         self.motion = Motion()
@@ -90,12 +92,14 @@ class RobotAPI:
         print(f"[perception] scanner started at {self.vision.hz:g} Hz", flush=True)
 
     def close(self):
+        with self.owner.lock:
+            self.operator_stop(source="shutdown")
+            self.motion.close()
         self.autonomy.stop()
         self.stop()
         self.vision.stop()
         stop_safety()
         self.camera.stop()
-        self.motion.close()
 
     def arm_manual(self):
         with self.owner.lock:
@@ -152,7 +156,7 @@ class RobotAPI:
         return out
 
     def _velocity(self, linear, angular, source="unknown", observation=None):
-        if not command_allowed(self, linear):
+        if not command_allowed(self, linear, angular):
             veto = safety_status()["last_veto"]
             self._last_trace_command = None
             out = self.motion.set_velocity(linear, angular, source=source, action_id=self.owner.generation, veto=veto, observation=observation)
@@ -226,7 +230,7 @@ class RobotAPI:
             return self.drive_status(stale=True)
         self.control = {"mode": "manual", "keys": "", "source": source}
         linear = (float(left) + float(right)) / 2
-        if command_allowed(self, linear):
+        if command_allowed(self, linear, (float(left) - float(right)) / 2):
             self.motion.tank(left, right, source=source, action_id=self.owner.generation)
         else:
             self._safety_stop()
@@ -281,7 +285,9 @@ class RobotAPI:
     def find(self, target, search_speed=35, max_cycles=15):
         return find_skill.find(self, target, search_speed, max_cycles)
 
-    def follow(self, target, cycles=0):
+    def follow(self, target, cycles=0, tracks=None):
+        if tracks is not None:
+            return follow_skill.follow(self, target, cycles=8, track_id=tracks[target], stop_on_loss=True)
         return follow_skill.follow(self, target, cycles=cycles)
 
     def push(self, target, tracks=None):
@@ -312,6 +318,7 @@ class RobotAPI:
             "perception": self.perception.status(),
             "odometry": self.odometry.status(),
             "power_gauge": self.power_gauge.status(),
+            "motion_surface": self.motion_surface,
             "safety": safety,
             "layers": {
                 "level3": {

@@ -42,9 +42,12 @@ def _monitor_dead():
     return _thread is None or not _thread.is_alive() or _stop.is_set()
 
 
-def command_allowed(robot, linear):
-    """Reverse and in-place turns are always available for edge recovery."""
+def command_allowed(robot, linear, angular=0):
+    """Require a commissioned operating surface before driving either wheel."""
     global _last_veto
+    if (linear or angular) and robot.motion_surface not in {"floor", "restrained"}:
+        _last_veto = "unverified support area: use a level floor or restrained rig"
+        return False
     if float(linear) <= 0:
         _last_veto = ""
         return True

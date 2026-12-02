@@ -324,14 +324,18 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def shutdown(*_):
-    robot.close(); raise SystemExit(0)
+    raise SystemExit(0)
 
 
 if __name__ == "__main__":
     signal.signal(signal.SIGINT, shutdown); signal.signal(signal.SIGTERM, shutdown)
-    robot.start()
-    udp_motion = UDPMotionServer(robot).start()
-    try: RobotServer(("0.0.0.0", 8080), Handler).serve_forever()
+    udp_motion = None
+    try:
+        robot.start()
+        udp_motion = UDPMotionServer(robot).start()
+        with RobotServer(("0.0.0.0", 8080), Handler) as server:
+            server.serve_forever()
     finally:
-        udp_motion.stop()
+        if udp_motion is not None:
+            udp_motion.stop()
         robot.close()

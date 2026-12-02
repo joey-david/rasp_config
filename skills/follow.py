@@ -48,6 +48,8 @@ def follow(
     hz=DEFAULT_HZ,
     cycles=0,
     detect_timeout=0.45,
+    track_id=None,
+    stop_on_loss=False,
 ):
     _stop.clear()
     target = str(target or "person").strip() or "person"
@@ -68,7 +70,6 @@ def follow(
         stop_height=TARGET_HEIGHT,
         **resolve_meta,
     )
-    track_id = None
     loop, cx = 0, 0.5
     steering = VisualTurnController(TURN_STOP_DEADBAND, alpha=0.72)
     try:
@@ -102,6 +103,8 @@ def follow(
                         turn=0,
                         **meta,
                     )
+                    if stop_on_loss:
+                        break
                     _stop.wait(max(0, period - (time.monotonic() - started)))
                     continue
 
@@ -162,10 +165,16 @@ def follow(
                     turn_reversal_held=not turn_allowed,
                     **meta,
                 )
+                if veto and stop_on_loss:
+                    break
                 _stop.wait(max(0, period - (time.monotonic() - started)))
     finally:
         robot.movement.stop(source="follow")
         _state.update(running=False)
+    final = status()
+    return {"ok": bool(final.get("seen") and not final.get("veto") and not _stop.is_set()),
+            "action": "follow", "cycles": loop, "track_id": track_id,
+            "reason": final.get("veto") or final.get("error") or final.get("phase")}
 
 
 def stop_follow():

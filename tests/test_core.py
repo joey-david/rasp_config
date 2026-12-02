@@ -107,7 +107,7 @@ class SafetyMonitorTests(unittest.TestCase):
     @staticmethod
     def _robot(camera):
         motion = type("Motion", (), {"left": 0, "right": 0, "linear": 0, "stop": lambda self: None})()
-        return type("Robot", (), {"motion": motion, "owner": MotionOwner(), "camera": camera, "control": {}})()
+        return type("Robot", (), {"motion": motion, "motion_surface": "floor", "owner": MotionOwner(), "camera": camera, "control": {}})()
 
     def test_monitor_survives_a_failing_tick(self):
         from hardware.safety import safety
@@ -173,6 +173,14 @@ class SafetyMonitorTests(unittest.TestCase):
                 release.set()
                 safety.stop()
                 safety._thread.join(1)
+
+    def test_unqualified_tabletop_blocks_wheel_sweep_in_every_direction(self):
+        from hardware.safety import safety
+        robot = self._robot(None)
+        robot.motion_surface = "tabletop"
+        for linear, angular in [(0, 35), (-35, 0), (35, 10)]:
+            self.assertFalse(safety.command_allowed(robot, linear, angular))
+        self.assertTrue(safety.command_allowed(robot, 0, 0))
 
     def test_baseline_not_learned_while_a_skill_is_active(self):
         from hardware.safety import safety

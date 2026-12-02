@@ -175,6 +175,8 @@ node --check web/static/cockpit.js
 bash -n bin/deploy-pi.sh
 ```
 
+Wheel commands default to a tabletop hold because the camera cannot see the full wheel sweep. Set `MOTION_SURFACE=floor` only on a clear level floor, or `MOTION_SURFACE=restrained` with a physical restraint. Configure the Pi service environment for the actual test area. Both modes retain the forward edge guard. Keep planner follow off for initial trials. After the bounded follow bench passes, set `AUTONOMY_ALLOW_FOLLOW=1` to offer at most eight cycles on the verified person or object track. Loss or veto ends the action. The planner shim exposes `/health` for liveness and `/ready` for upstream model discovery.
+
 Physical edge, wheel, approach, and push checks still require the Pi on flat,
 clear ground with space around it.
 

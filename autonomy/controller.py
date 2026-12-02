@@ -20,7 +20,7 @@ ACTIONS = {
     "observe": (None, ()), "wait": (None, ("seconds",)), "stop": (None, ("reason",)),
     "find": ("find", ("target",)), "go_to": ("goto", ("target",)),
     "push": ("push", ("target",)), "push_to": ("push_to", ("source", "destination")),
-    "emote": ("emote", ("name",)),
+    "emote": ("emote", ("name",)), "follow": ("follow", ("target",)),
 }
 CONTACT_ACTIONS = {"push", "push_to"}
 
@@ -30,6 +30,7 @@ class AutonomyController:
         self.robot = robot
         self.planner = planner or RemotePlanner()
         self.plan_max_age = float(os.getenv("PLAN_MAX_AGE_SECONDS", "5"))
+        self.allow_follow = os.getenv("AUTONOMY_ALLOW_FOLLOW", "0") == "1"
         self.allow_contact = os.getenv("AUTONOMY_ALLOW_CONTACT", "0").lower() in {"1", "true", "yes"}
         self._stop = threading.Event()
         self._thread = None
@@ -93,7 +94,8 @@ class AutonomyController:
                 "contact_enabled": self.allow_contact,
                 "depth_is_metric": False,
                 "allowed_actions": {name: list(fields) for name, (_, fields) in ACTIONS.items()
-                                    if self.allow_contact or name not in CONTACT_ACTIONS},
+                                    if (self.allow_contact or name not in CONTACT_ACTIONS)
+                                    and (self.allow_follow or name != "follow")},
                 "emotes": emotes.names(),
             },
             "recent_actions": self._state.get("trace", [])[-4:],
@@ -117,11 +119,11 @@ class AutonomyController:
         return frame, observation
 
     @staticmethod
-    def _validate(raw, allow_contact=False):
+    def _validate(raw, allow_contact=False, allow_follow=False):
         if not isinstance(raw, dict):
             raise ValueError("planner action must be an object")
         name = str(raw.get("action") or "").strip()
-        if name not in ACTIONS or (name in CONTACT_ACTIONS and not allow_contact):
+        if name not in ACTIONS or (name in CONTACT_ACTIONS and not allow_contact) or (name == "follow" and not allow_follow):
             raise ValueError(f"unsupported planner action {name!r}")
         action = {"action": name}
         fields = ACTIONS[name][1]
@@ -244,7 +246,7 @@ class AutonomyController:
                 if self._stop.is_set():
                     print("[level3] discarded planner response after stop", flush=True)
                     break
-                action = self._validate(proposed, self.allow_contact)
+                action = self._validate(proposed, self.allow_contact, self.allow_follow)
                 captured_at = observation.get("captured_at")
                 if action["action"] not in {"stop", "observe", "wait"} and (
                     captured_at is None or not 0 <= time.time() - captured_at <= self.plan_max_age
@@ -252,7 +254,7 @@ class AutonomyController:
                     self._update(phase="expired-plan", error="scene expired before dispatch")
                     continue
                 tracks = None
-                if action["action"] in {"go_to", *CONTACT_ACTIONS}:
+                if action["action"] in {"go_to", "follow", *CONTACT_ACTIONS}:
                     tracks = self._target_preconditions(action, observation)
                     if self._stop.is_set():
                         break

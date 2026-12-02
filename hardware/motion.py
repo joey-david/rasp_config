@@ -138,6 +138,11 @@ class Motion:
         right = round(clamp(right, -self.power, self.power), 1)
 
         with self._lock:
+            if self._stop.is_set():
+                status = self.status()
+                if left or right:
+                    status.update(ok=False, veto="motor controller closed")
+                return status
             if action_id is not None:
                 self._action_id = action_id
             self._last_cmd = time.monotonic()

@@ -65,6 +65,7 @@ class LiveRobotProtocol(unittest.TestCase):
         self.assertEqual(self.detector["device"], "mps")
         self.assertEqual(self.detector["model"], "yolo11s.pt")
         self.assertTrue(self.planner["ok"])
+        self.assertTrue(request_json(f"{PLANNER_URL}/ready")["ok"])
         self.assertEqual(self.planner["image_max_side"], 320)
         state = self.assert_safe()
         self.assertEqual(state["motion"]["direction"], "stopped")
