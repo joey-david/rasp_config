@@ -27,7 +27,7 @@ PROCEDURES = [
         "title": "1. Power Gauge",
         "setup": "Place robot on the flat table with ~20 cm spin clearance and stay still.",
         "steps": [
-            "Ramp alternating in-place micro-turns from 15% until visual odometry sees rotation.",
+            "Ramp in-place turn duty from 15%. Require continued rotation after gear play is taken up.",
             "Confirm both turn directions and save the minimum power floor.",
         ],
     },

@@ -6,6 +6,7 @@ import unittest
 
 from skills.power_gauge import PowerGauge
 from skills.runtime import timed_velocity
+from unittest.mock import patch
 
 
 class FakeCamera:
@@ -95,6 +96,26 @@ class PowerGaugeTests(unittest.TestCase):
             reloaded = PowerGauge(path=path)
             self.assertEqual(reloaded.min_turn, 32.0)
             self.assertEqual(reloaded.status()["source"], "ramp-calibration")
+
+    def test_slack_only_shift_does_not_count_as_breakaway(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            gauge = PowerGauge(path=Path(tmp) / "gauge.json")
+            robot = FakeRobot(gauge, breakaway_power=30)
+            original = robot.odometry.measure_shift
+            samples = 0
+            def backlash(before, after):
+                nonlocal samples
+                result = original(before, after)
+                if abs(after[1]) < 30:
+                    samples += 1
+                    result["dx"] = 1.1 if samples % 2 else 0.01
+                return result
+            robot.odometry.measure_shift = backlash
+            with patch.object(gauge._stop, "wait", return_value=False):
+                result = gauge.calibrate(robot, start_power=18, step=4, max_power=38)
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(result["breakaway_turn"], 30)
+            self.assertEqual(result["trials"][0]["segment_dx"], [1.1, 0.01])
 
     def test_timed_velocity_triggers_auto_bump_after_three_failed_turns(self):
         with tempfile.TemporaryDirectory() as tmp:

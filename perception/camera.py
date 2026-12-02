@@ -219,13 +219,16 @@ class Camera:
             self._stop.wait(0.3)
 
     def snapshot_with_meta(self, timeout=5, after_frame_id=None):
-        end = time.time() + timeout
+        end = time.monotonic() + timeout
         with self._cv:
             seen = self.frame_id if after_frame_id is None else int(after_frame_id)
-            while time.time() < end:
+            while not self._stop.is_set():
                 if self.frame and self.frame_id > seen:
-                    return self.frame, self.frame_at, self.frame_id
-                self._cv.wait(max(0.1, end - time.time()))
+                    break
+                remaining = end - time.monotonic()
+                if remaining <= 0:
+                    break
+                self._cv.wait(remaining)
             return self.frame, self.frame_at, self.frame_id
 
     def snapshot(self, timeout=5):

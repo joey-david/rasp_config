@@ -24,7 +24,10 @@ HEADROOM = 10.0
 DEFAULT_START_POWER = 15.0
 DEFAULT_STEP = 3.0
 DEFAULT_MARGIN = 5.0
-DEFAULT_PULSE_SECONDS = 0.11
+DEFAULT_PULSE_SECONDS = 0.36
+TAKE_UP_SECONDS = 0.16
+MIN_MEASURE_SECONDS = 0.20
+FRAME_TIMEOUT_SECONDS = 0.08
 DEFAULT_SETTLE_SECONDS = 0.08
 DEFAULT_PRE_SETTLE_SECONDS = 0.35
 
@@ -253,13 +256,13 @@ class PowerGauge:
         confirm_reverse: bool = True,
         pre_settle_seconds: float = DEFAULT_PRE_SETTLE_SECONDS,
     ) -> dict:
-        """Ramp short in-place turn pulses until visual odometry confirms rotation."""
+        """Ramp turn duty until the chassis keeps moving under load."""
         self._stop.clear()
         cap = self._effective_cap(getattr(getattr(robot, "motion", None), "power", None))
         hi = _clamp(max_power if max_power is not None else cap, MIN_ALLOWED_POWER, cap)
         lo = _clamp(start_power, MIN_ALLOWED_POWER, hi)
         step = max(1.0, float(step))
-        pulse_seconds = max(0.05, min(0.35, float(pulse_seconds)))
+        pulse_seconds = max(TAKE_UP_SECONDS + MIN_MEASURE_SECONDS, min(0.5, float(pulse_seconds)))
         settle_seconds = max(0.0, min(0.3, float(settle_seconds)))
         margin = max(0.0, min(10.0, float(margin)))
         pre_settle_seconds = max(0.0, min(1.0, float(pre_settle_seconds)))
@@ -269,41 +272,46 @@ class PowerGauge:
             return {"ok": False, "error": "visual odometry unavailable", "status": self.status()}
 
         def _measure_pulse(pwr: float, dir_sign: int) -> tuple[dict | None, str]:
-            before, _, before_id, err = odometry.capture_gray()
-            if before is None:
-                return None, err or "camera unavailable"
             res = robot.movement.set_velocity(0, dir_sign * pwr, source="power-gauge")
             if res and res.get("ok") is False:
                 return None, res.get("veto") or "motion vetoed"
-            stopped_early = self._stop.wait(pulse_seconds)
-            robot.movement.stop(source="power-gauge")
-            if stopped_early:
+
+            frames = []
+            started = time.monotonic()
+            interval = (pulse_seconds - TAKE_UP_SECONDS) / 2
+            try:
+                for index in range(3):
+                    sample_at = started + TAKE_UP_SECONDS + index * interval
+                    if self._stop.wait(max(0, sample_at - time.monotonic())):
+                        return None, "stopped"
+                    _, _, frame_id = robot.camera.latest()
+                    gray, _, _, error = odometry.capture_gray(
+                        after_frame_id=frame_id, timeout=FRAME_TIMEOUT_SECONDS
+                    )
+                    if gray is None:
+                        return None, f"inconclusive: {error or 'no fresh during-motion frame'}"
+                    frames.append(gray)
+            finally:
+                robot.movement.stop(source="power-gauge")
+            if self._stop.wait(settle_seconds):
                 return None, "stopped"
-            if settle_seconds:
-                self._stop.wait(settle_seconds)
-            _, _, stop_id = robot.camera.latest()
-            after, _, _, after_err = odometry.capture_gray(
-                after_frame_id=max(before_id or 0, stop_id or 0),
-                timeout=0.15,
-            )
-            if after is None:
-                return None, after_err or "inconclusive: no fresh post-motion frame"
-            shift = odometry.measure_shift(before, after)
-            signed_dx = float(shift.get("dx", 0.0))
-            score = float(shift.get("score", 0.0))
-            fresh = bool(shift.get("fresh")) and score >= CALIBRATE_MIN_SCORE
-            if not fresh:
+
+            shifts = [odometry.measure_shift(a, b) for a, b in zip(frames, frames[1:])]
+            score = min(float(s.get("score", 0.0)) for s in shifts)
+            if score < CALIBRATE_MIN_SCORE or not all(s.get("fresh") for s in shifts):
                 return None, "inconclusive: insufficient visual motion evidence"
-            moved = abs(signed_dx) >= CALIBRATE_MOTION_DX
+            dx = [float(s["dx"]) for s in shifts]
+            signed_dx = sum(dx)
+            moved = dx[0] * dx[1] > 0 and min(map(abs, dx)) >= CALIBRATE_MOTION_DX / 2
             return {
                 "power": round(pwr, 1),
                 "direction": dir_sign,
                 "signed_dx": round(signed_dx, 3),
                 "dx": round(abs(signed_dx), 3),
+                "segment_dx": [round(value, 3) for value in dx],
                 "score": round(score, 3),
-                "fresh": fresh,
+                "fresh": True,
                 "moved": moved,
-                **({"error": after_err} if after_err and not fresh else {}),
             }, ""
 
         trials = []
@@ -328,7 +336,7 @@ class PowerGauge:
                 trials.append(trial)
                 print(
                     f"[power-gauge] trial power={power:.1f} dir={direction:+d} "
-                    f"dx={trial['signed_dx']:+.2f} score={trial['score']:.2f} moved={trial['moved']}",
+                    f"segments={trial['segment_dx']} score={trial['score']:.2f} moved={trial['moved']}",
                     flush=True,
                 )
                 if trial["moved"]:
@@ -344,7 +352,7 @@ class PowerGauge:
                     trials.append(rev)
                     print(
                         f"[power-gauge] confirm power={power:.1f} dir={-direction:+d} "
-                        f"dx={rev['signed_dx']:+.2f} score={rev['score']:.2f} moved={rev['moved']}",
+                        f"segments={rev['segment_dx']} score={rev['score']:.2f} moved={rev['moved']}",
                         flush=True,
                     )
                     opposite_sign = (trial["signed_dx"] * rev["signed_dx"]) < 0
