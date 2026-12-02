@@ -5,6 +5,7 @@ import threading
 import time
 
 from perception.vision import capture_detect_all
+from mischief_common.object_geometry import iou
 from skills import emotes
 from skills.find import CENTER_DEADBAND, stop_find
 
@@ -143,13 +144,34 @@ class AutonomyController:
             action["reason"] = str(raw.get("reason") or "planner finished")[:240]
         return action
 
-    def _execute(self, action):
+    def _target_preconditions(self, action, observation):
+        fields = ACTIONS[action["action"]][1]
+        _, current, meta = capture_detect_all(self.robot)
+        if meta["frame_id"] <= observation["frame_id"]:
+            return None
+        tracks = {}
+        for field in fields:
+            label = action[field]
+            old = [d for d in observation["detections"] if d["label"] == label]
+            new = [d for d in current if d["label"] == label]
+            if len(old) != 1 or len(new) != 1:
+                return None
+            before, after = old[0], new[0]
+            key = before.get("track_id")
+            if (not key or key != after.get("track_id") or before.get("ambiguous")
+                    or after.get("ambiguous") or iou(before["box"], after["box"]) < .5):
+                return None
+            tracks[label] = key
+        return tracks
+
+    def _execute(self, action, tracks=None):
         name = action["action"]
         if name == "observe":
             return {"ok": True, "observed": True}
         method, fields = ACTIONS[name]
         if method:
-            return getattr(self.robot, method)(*(action[field] for field in fields))
+            kwargs = {"tracks": tracks} if tracks else {}
+            return getattr(self.robot, method)(*(action[field] for field in fields), **kwargs)
         if name == "wait":
             self._stop.wait(action["seconds"])
             return {"ok": not self._stop.is_set(), "waited": action["seconds"]}
@@ -229,6 +251,14 @@ class AutonomyController:
                 ):
                     self._update(phase="expired-plan", error="scene expired before dispatch")
                     continue
+                tracks = None
+                if action["action"] in {"go_to", *CONTACT_ACTIONS}:
+                    tracks = self._target_preconditions(action, observation)
+                    if self._stop.is_set():
+                        break
+                    if not tracks or not 0 <= time.time() - captured_at <= self.plan_max_age:
+                        self._update(phase="expired-plan", error="target precondition changed")
+                        continue
                 scene = sorted((d["label"], round(d["center"][0], 1), round(d["center"][1], 1))
                                for d in observation["detections"] if d.get("center"))
                 signature = (action, scene)
@@ -239,9 +269,9 @@ class AutonomyController:
                     break
                 print(f"[autonomy] step {step}/{max_steps}: {action}", flush=True)
                 self._update(phase="acting", action=action)
-                result = self._execute(action)
+                result = self._execute(action, tracks)
                 print(f"[autonomy] result: {self._compact(result)}", flush=True)
-                entry = {"step": step, "action": action, "result": self._compact(result)}
+                entry = {"frame_id": observation["frame_id"], "tracks": tracks, "step": step, "action": action, "result": self._compact(result)}
                 trace = self._state.get("trace", []) + [entry]
                 self._update(trace=trace[-20:])
                 failures = failures + 1 if result.get("ok") is False else 0

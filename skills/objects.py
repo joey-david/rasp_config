@@ -99,9 +99,9 @@ class ObjectSkills:
     def _forward_power(self):
         return forward_bounds(self.robot, FORWARD_POWER)[0]
 
-    def _acquire(self, target, label):
-        det, meta = detect_target_samples(self.robot, label, attempts=3, timeout=1.5)
-        if det:
+    def _acquire(self, target, label, track_id=None):
+        det, meta = detect_target_samples(self.robot, label, attempts=3, timeout=1.5, track_id=track_id)
+        if det or track_id is not None:
             return det, meta
         if self._stop.is_set():
             return None, meta
@@ -133,8 +133,8 @@ class ObjectSkills:
                 counts[label] = counts.get(label, 0) + 1
         return next((label for label, count in counts.items() if count >= 2), None)
 
-    def _approach(self, target, label, contact=False, ignored=()):
-        det, meta = self._acquire(target, label)
+    def _approach(self, target, label, contact=False, ignored=(), track_id=None):
+        det, meta = self._acquire(target, label, track_id)
         if not det:
             return None, 0, meta, "target not found"
 
@@ -145,9 +145,9 @@ class ObjectSkills:
                     return det, cycle - 1, meta, "stopped"
                 if cycle > 1:
                     det, meta = detect_target_samples(
-                        self.robot, label, box_center_x(det["box"]), attempts=3, timeout=1.5
+                        self.robot, label, box_center_x(det["box"]), attempts=3, timeout=1.5, track_id=track
                     )
-                    if contact and (not det or not track or det.get("track_id") != track):
+                    if (contact or track_id is not None) and (not det or not track or det.get("track_id") != track):
                         return None, cycle, meta, "contact target lost"
                     if not det:
                         if self._stop.is_set():
@@ -194,10 +194,10 @@ class ObjectSkills:
                     return det, cycle, meta, reason
         return det, MAX_CYCLES, meta, "approach cycle limit"
 
-    def goto(self, target):
-        return self.go_to(target)
+    def goto(self, target, tracks=None):
+        return self.go_to(target, tracks)
 
-    def go_to(self, target):
+    def go_to(self, target, tracks=None):
         with self._run_lock:
             self._stop.clear()
             try:
@@ -210,7 +210,7 @@ class ObjectSkills:
             }
             print(f"[level2] go_to start target={target!r} label={label!r}", flush=True)
             try:
-                det, cycles, meta, error = self._approach(target, label)
+                det, cycles, meta, error = self._approach(target, label, track_id=(tracks or {}).get(label))
                 return {
                     "ok": not error, "action": "go_to", "target": target,
                     "label": label, "cycles": cycles, "detection": det,
@@ -240,7 +240,7 @@ class ObjectSkills:
                 raise ValueError(f"path blocked by {d['label']}")
         return frame, selected, boxes, meta
 
-    def _contact(self, target, destination=None):
+    def _contact(self, target, destination=None, tracks=None):
         action = "push_to" if destination is not None else "push"
         with self._run_lock:
             self._stop.clear()
@@ -256,12 +256,12 @@ class ObjectSkills:
                 if dest == label:
                     raise ValueError("source and destination must differ")
                 self.current = {"running": True, "skill": action, "target": target, "phase": "acquire"}
-                det, cycles, _, error = self._approach(target, label, contact=True, ignored=(dest,))
+                det, cycles, _, error = self._approach(target, label, contact=True, ignored=(dest,), track_id=(tracks or {}).get(label))
                 result["cycles"] = cycles
                 if error or not det or not det.get("track_id"):
                     raise ValueError(error or "contact target unconfirmed")
                 with self.robot.vision.exclusive():
-                    before, items, boxes, meta = self._contact_view(label, dest, det["track_id"], None)
+                    before, items, boxes, meta = self._contact_view(label, dest, det["track_id"], (tracks or {}).get(dest))
                     for _ in range(PUSH_TO_CYCLES if dest else 1):
                         src = items[0]
                         cx = box_center_x(src["box"])
@@ -312,8 +312,8 @@ class ObjectSkills:
                 self._update(running=False, phase="done" if result["ok"] else "unverified")
             return result
 
-    def push(self, target):
-        return self._contact(target)
+    def push(self, target, tracks=None):
+        return self._contact(target, tracks=tracks)
 
-    def push_to(self, source, destination):
-        return self._contact(source, destination)
+    def push_to(self, source, destination, tracks=None):
+        return self._contact(source, destination, tracks)

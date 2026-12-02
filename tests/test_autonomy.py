@@ -77,7 +77,7 @@ class FakeRobot:
         self.calls.append(("stop", source))
         return {"ok": True}
 
-    def goto(self, target):
+    def goto(self, target, tracks=None):
         self.calls.append(("go_to", target))
         return {"ok": True, "action": "go_to", "cycles": 2}
 
@@ -86,10 +86,10 @@ class CoordinatedAutonomyTests(unittest.TestCase):
     def setUp(self):
         self.capture = patch(
             "autonomy.controller.capture_detect_all",
-            return_value=(
+            side_effect=lambda *_a, **_kw: (
                 b"same-frame-jpeg",
-                [{"label": "bottle"}],
-                {"captured_at": time.time(), "frame_id": 7, "infer_ms": 12.0},
+                [{"label": "bottle", "track_id":"b", "box":[.2,.3,.5,.7]}],
+                {"captured_at": time.time(), "frame_id": time.monotonic_ns(), "infer_ms": 12.0},
             ),
         )
         self.capture.start()
@@ -152,6 +152,13 @@ class CoordinatedAutonomyTests(unittest.TestCase):
             controller._thread.join(2)
         self.assertEqual(controller.status()["phase"], "time-limit")
         self.assertNotIn(("go_to", "bottle"), robot.calls)
+
+    def test_target_moves_during_planning(self):
+        controller = AutonomyController(FakeRobot(), SequencePlanner())
+        observation = {"frame_id": 1, "detections": [{"label": "cup", "track_id": "c", "box": [0,0,.2,.3]}]}
+        new = [{"label": "cup", "track_id": "c", "box": [.4,0,.6,.3]}]
+        with patch("autonomy.controller.capture_detect_all", return_value=(b"jpeg",new,{"frame_id":2})):
+            self.assertIsNone(controller._target_preconditions({"action":"go_to","target":"cup"}, observation))
 
     def test_expired_scene_cannot_dispatch_movement(self):
         robot = FakeRobot()

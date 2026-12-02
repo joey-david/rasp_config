@@ -133,10 +133,10 @@ def detect_target_samples(
     last_cx=0.5,
     attempts=3,
     timeout=2.0,
+    track_id=None,
 ):
     """Localize a target from independent fresh frames and return median cx."""
     found, metadata = [], []
-    track_id = None
     for _ in range(max(1, int(attempts))):
         try:
             det, meta = detect_target(robot, target_label, last_cx, timeout, track_id=track_id)

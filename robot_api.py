@@ -275,8 +275,8 @@ class RobotAPI:
             return None
         return self.perception.best(query)
 
-    def goto(self, target):
-        return self.skills.goto(target)
+    def goto(self, target, tracks=None):
+        return self.skills.goto(target, tracks=tracks)
 
     def find(self, target, search_speed=35, max_cycles=15):
         return find_skill.find(self, target, search_speed, max_cycles)
@@ -284,11 +284,11 @@ class RobotAPI:
     def follow(self, target, cycles=0):
         return follow_skill.follow(self, target, cycles=cycles)
 
-    def push(self, target):
-        return self.skills.push(target)
+    def push(self, target, tracks=None):
+        return self.skills.push(target, tracks=tracks)
 
-    def push_to(self, source, destination):
-        return self.skills.push_to(source, destination)
+    def push_to(self, source, destination, tracks=None):
+        return self.skills.push_to(source, destination, tracks=tracks)
 
     def emote(self, name, scale=1.0):
         return emotes.run(self, name, scale)
