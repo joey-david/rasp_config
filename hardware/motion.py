@@ -58,6 +58,8 @@ class Motion:
         configured_cap = os.getenv("MOTOR_POWER", "100") if power_cap is None else power_cap
         self.power = clamp(configured_cap, 0.0, 100.0)
         self._events = deque(maxlen=256)
+        self._expires_at = 0.0
+        self._observation = None
         self._event_id = 0
         self._action_id = None
 
@@ -75,7 +77,8 @@ class Motion:
             "event_id": self._event_id, "action_id": self._action_id,
             "at": time.monotonic(), "source": source, "requested": requested,
             "applied": applied, "veto": veto,
-            "expires_at": self._last_cmd + WATCHDOG_SECONDS if applied and any(applied) else None,
+            "expires_at": self._expires_at if applied and any(applied) else None,
+            "observation": self._observation,
         })
 
     def record_shift(self, event_id, shift):
@@ -114,7 +117,7 @@ class Motion:
             None if (self.left or self.right) else self._idle_since or time.monotonic()
         )
 
-    def tank(self, left: float, right: float, *, source="tank", action_id=None, veto=None) -> dict:
+    def tank(self, left: float, right: float, *, source="tank", action_id=None, veto=None, observation=None) -> dict:
         """Drive the left and right motors immediately.
 
         Args:
@@ -138,6 +141,17 @@ class Motion:
             if action_id is not None:
                 self._action_id = action_id
             self._last_cmd = time.monotonic()
+            self._expires_at = self._last_cmd + WATCHDOG_SECONDS
+            self._observation = None
+            if observation is not None:
+                self._observation = {key: observation.get(key) for key in
+                                     ("frame_id", "captured_at", "capture_mode", "deadline")}
+                deadline = observation.get("deadline")
+                if not isinstance(deadline, (float, int)) or not math.isfinite(deadline) or deadline <= self._last_cmd:
+                    veto = veto or "expired observation"
+                    left = right = 0.0
+                else:
+                    self._expires_at = min(self._expires_at, deadline)
             if left or right or self.left or self.right:
                 try:
                     self.backend.drive(left, right)
@@ -148,7 +162,10 @@ class Motion:
                     raise
             self._remember(left, right)
             self._record(source, requested, (left, right), veto)
-            return self.status()
+            status = self.status()
+            if veto:
+                status.update(ok=False, veto=veto)
+            return status
 
     def set_velocity(self, linear: float, angular: float, **context) -> dict:
         """Drive using normalized linear/angular commands.
@@ -188,7 +205,7 @@ class Motion:
 
             with self._lock:
                 stale = (
-                    self._last_cmd and time.monotonic() - self._last_cmd > WATCHDOG_SECONDS
+                    time.monotonic() >= self._expires_at
                 )
                 moving = self.left or self.right
                 idle_release = (

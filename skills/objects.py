@@ -74,7 +74,7 @@ class ObjectSkills:
         self.current = {**self.current, **values}
         return self.current
 
-    def _pulse(self, linear, angular, seconds, phase):
+    def _pulse(self, linear, angular, seconds, phase, observation=None):
         if self._stop.is_set():
             return False, "stopped"
         self._update(phase=phase, linear=round(linear, 1), turn=round(angular, 1))
@@ -84,17 +84,17 @@ class ObjectSkills:
             flush=True,
         )
         result = timed_velocity(self.robot, self._stop, linear, angular, seconds,
-                                f"level2:{phase}", settle_seconds=SETTLE_SECONDS)
+                                f"level2:{phase}", settle_seconds=SETTLE_SECONDS, observation=observation)
         if self._stop.is_set():
             return False, "stopped"
         if result is None or result.get("ok") is False:
             return False, (result or {}).get("veto") or "motion rejected"
         return True, ""
 
-    def _turn_pulse(self, error):
+    def _turn_pulse(self, error, observation):
         floor, cap = turn_bounds(self.robot, TURN_MIN, TURN_MAX)
         turn = centering_turn(error, floor, cap, CENTER_TOLERANCE)
-        return self._pulse(0, turn, turn_pulse_seconds(error), "centering")
+        return self._pulse(0, turn, turn_pulse_seconds(error), "centering", observation)
 
     def _forward_power(self):
         return forward_bounds(self.robot, FORWARD_POWER)[0]
@@ -184,12 +184,12 @@ class ObjectSkills:
                     return det, cycle, meta, ""
 
                 if abs(error) > CENTER_TOLERANCE:
-                    ok, reason = self._turn_pulse(error)
+                    ok, reason = self._turn_pulse(error, det)
                 else:
                     blocker = self._blocked(label, ignored)
                     if blocker:
                         return det, cycle, meta, f"path blocked by {blocker}"
-                    ok, reason = self._pulse(self._forward_power(), 0, 0.18, "approaching")
+                    ok, reason = self._pulse(self._forward_power(), 0, 0.18, "approaching", det)
                 if not ok:
                     return det, cycle, meta, reason
         return det, MAX_CYCLES, meta, "approach cycle limit"
@@ -279,7 +279,7 @@ class ObjectSkills:
                                           else "overlap at different support heights")
                                 raise ValueError(reason)
                             steer = max(-18., min(18., 50*(box_center_x(dst["box"])-cx)))
-                        ok, error = self._pulse(self._forward_power(), steer, PUSH_TO_PULSE, action)
+                        ok, error = self._pulse(self._forward_power(), steer, PUSH_TO_PULSE, action, meta)
                         if not ok:
                             raise ValueError(error)
                         result["push_cycles"] += 1

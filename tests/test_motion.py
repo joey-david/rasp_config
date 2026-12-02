@@ -71,6 +71,21 @@ class MotionTests(unittest.TestCase):
                 driver.drive(20, 20)
             driver.close()
 
+    def test_old_frame_cannot_start_or_refresh_motion(self):
+        motion = Motion(FakeMotors())
+        try:
+            frame = {"frame_id": 7, "deadline": time.monotonic() + 1}
+            motion.set_velocity(30, 0, observation=frame)
+            frame["deadline"] = time.monotonic() - .1
+            reply = motion.set_velocity(30, 0, observation=frame)
+            self.assertFalse(reply["ok"])
+            self.assertEqual(motion.backend.last, (0, 0))
+            event = motion.events()["events"][-1]
+            self.assertEqual(event["observation"]["frame_id"], 7)
+            self.assertEqual(event["veto"], "expired observation")
+        finally:
+            motion.close()
+
     def test_nonfinite_command_never_reaches_wheels(self):
         backend = FakeMotors()
         motion = Motion(backend)

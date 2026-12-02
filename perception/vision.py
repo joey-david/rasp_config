@@ -89,10 +89,12 @@ def _post_jpeg(robot, url, timeout, frame, captured_at, frame_id):
 def _ingest(robot, out, timing, source):
     captured_at, frame_id, request_started, request_done = timing
     sent_at = time.time()
+    frame_meta = {"frame_id": frame_id, "captured_at": captured_at, "capture_mode": "stream",
+                  "deadline": out["deadline"]}
     detections = out.get("detections") or []
     detections = robot.ingest_detections({
         "source": source, "model": out.get("model"),
-        "frame_id": frame_id, "captured_at": captured_at,
+        **frame_meta,
         "inferred_at": out.get("inferred_at", sent_at),
         "sent_at": sent_at, "detections": detections,
         "pc_timing": {
@@ -103,7 +105,7 @@ def _ingest(robot, out, timing, source):
             "server_ms": out.get("server_ms"),
         },
     })
-    return detections, {"infer_ms": out.get("infer_ms"), "frame_id": frame_id, "captured_at": captured_at, "image_size": out.get("image_size")}
+    return detections, {"infer_ms": out.get("infer_ms"), **frame_meta, "image_size": out.get("image_size")}
 
 
 def capture_detect_all(robot, timeout=2.0):
@@ -260,6 +262,7 @@ class VisionScanner:
                         raise RuntimeError("vision request superseded")
                     if time.monotonic() >= deadline:
                         raise TimeoutError("vision request expired during inference")
+                    out["deadline"] = deadline
                     detections, meta = _ingest(self.robot, out, timing, "pc-detect-all")
                     if reply is not None:
                         reply.set_result((frame, detections, meta))

@@ -124,7 +124,7 @@ def _center(robot, target, label, det, cx, timeout):
             turn,
             pulse,
             "find:center",
-            settle_seconds=SETTLE_SECONDS,
+            settle_seconds=SETTLE_SECONDS, observation=best,
         )
         if _stop.is_set():
             return None, False

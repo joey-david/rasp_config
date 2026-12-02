@@ -127,7 +127,7 @@ def follow(
                             turn,
                             turn_pulse_seconds(raw_offset),
                             "follow",
-                            settle_seconds=0.05,
+                            settle_seconds=0.05, observation=meta,
                         )
                     else:
                         robot.movement.stop(source="follow")
@@ -137,7 +137,7 @@ def follow(
                     span = (max_fwd - min_fwd) / 2
                     turn = span * raw_offset / PIVOT_DEADBAND if abs(raw_offset) > TURN_DEADBAND else 0.0
                     linear = min(max_fwd - abs(turn), max(base_linear, min_fwd + abs(turn)))
-                    result = robot.movement.set_velocity(linear, turn, source="follow")
+                    result = robot.movement.set_velocity(linear, turn, source="follow", observation=meta)
                 else:
                     linear = turn = 0.0
                     robot.movement.stop(source="follow")

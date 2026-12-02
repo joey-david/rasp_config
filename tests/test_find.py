@@ -20,7 +20,7 @@ class FakeMovement:
     def turn(error, *_):
         return 35 if error > 0 else -35
 
-    def set_velocity(self, linear, angular, source=""):
+    def set_velocity(self, linear, angular, source="", observation=None):
         self.commands.append((linear, angular, source))
         return {"ok": True}
 

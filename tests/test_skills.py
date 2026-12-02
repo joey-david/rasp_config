@@ -37,7 +37,7 @@ class FakeRobot:
         self.perception = type("Perception", (), {"receiver": FakeReceiver()})()
         self.commands = []
 
-    def set_velocity(self, linear, angular, source=""):
+    def set_velocity(self, linear, angular, source="", observation=None):
         self.commands.append((linear, angular, source))
         return {"ok": True}
 
@@ -160,7 +160,7 @@ class SharedTuningTests(unittest.TestCase):
             def turn(error, *_):
                 return 9.8 if error > 0 else -9.8 if error < 0 else 0.0
 
-            def set_velocity(self, linear, angular, source=""):
+            def set_velocity(self, linear, angular, source="", observation=None):
                 self.velocities.append((linear, angular, source))
                 if self.veto_next:
                     return {"ok": False, "veto": "edge ahead"}

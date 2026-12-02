@@ -95,7 +95,7 @@ def lock_on(
                         turn,
                         turn_pulse_seconds(raw_err),
                         "lock-on",
-                        settle_seconds=0.05,
+                        settle_seconds=0.05, observation=meta,
                     )
                 else:
                     robot.movement.stop(source="lock-on")

@@ -125,6 +125,7 @@ def timed_velocity(
     settle_seconds=0.0,
     refresh_seconds=0.2,
     observe_stall=True,
+    observation=None,
 ):
     duration = max(0.0, float(seconds))
     gauge = getattr(robot, "power_gauge", None) if observe_stall else None
@@ -149,7 +150,7 @@ def timed_velocity(
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
-            result = robot.movement.set_velocity(linear, angular, source=source)
+            result = robot.movement.set_velocity(linear, angular, source=source, observation=observation)
             if result and result.get("ok") is False:
                 vetoed = True
                 break

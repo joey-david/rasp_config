@@ -65,6 +65,8 @@ class DetectionReceiver:
                 "model": packet.get("model", item.get("model", "remote")),
                 "frame_id": packet.get("frame_id"),
                 "captured_at": packet.get("captured_at"),
+                "deadline": packet.get("deadline"),
+                "capture_mode": packet.get("capture_mode"),
                 "inferred_at": packet.get("inferred_at"),
                 "sent_at": packet.get("sent_at"),
                 "received_at": now,

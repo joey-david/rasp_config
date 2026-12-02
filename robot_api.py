@@ -33,8 +33,8 @@ class SkillMovement:
     def __init__(self, robot):
         self.robot = robot
 
-    def set_velocity(self, linear, angular, seq=None, source="skill"):
-        return self.robot.set_velocity(linear, angular, seq=seq, source=source)
+    def set_velocity(self, linear, angular, seq=None, source="skill", observation=None):
+        return self.robot.set_velocity(linear, angular, seq=seq, source=source, observation=observation)
 
     def stop(self, seq=None, source="skill"):
         return self.robot.stop(seq=seq, source=source)
@@ -151,11 +151,11 @@ class RobotAPI:
         self._last_trace_command = None
         return out
 
-    def _velocity(self, linear, angular, source="unknown"):
+    def _velocity(self, linear, angular, source="unknown", observation=None):
         if not command_allowed(self, linear):
             veto = safety_status()["last_veto"]
             self._last_trace_command = None
-            out = self.motion.set_velocity(linear, angular, source=source, action_id=self.owner.generation, veto=veto)
+            out = self.motion.set_velocity(linear, angular, source=source, action_id=self.owner.generation, veto=veto, observation=observation)
             return {**out, "ok": False, "veto": veto}
         trace = (source, round(float(linear), 1), round(float(angular), 1))
         if source not in {"web", "http"} and trace != self._last_trace_command:
@@ -165,8 +165,8 @@ class RobotAPI:
                 flush=True,
             )
         self._last_trace_command = trace
-        out = self.motion.set_velocity(linear, angular, source=source, action_id=self.owner.generation)
-        return {**out, "ok": True}
+        out = self.motion.set_velocity(linear, angular, source=source, action_id=self.owner.generation, observation=observation)
+        return {"ok": True, **out}
 
     # see video/script/curve_turn_tweak.png for new logic
     @owned_write
@@ -233,12 +233,12 @@ class RobotAPI:
         return self.drive_status()
 
     @owned_write
-    def set_velocity(self, linear, angular, seq=None, source="layer2"):
+    def set_velocity(self, linear, angular, seq=None, source="layer2", observation=None):
         if not self._fresh_motion_seq(seq):
             return self.drive_status(stale=True)
         self.control = {"mode": "auto", "keys": "", "source": source}
         self._status_at = 0.0
-        return self._velocity(linear, angular, source)
+        return self._velocity(linear, angular, source, observation)
 
     def snapshot(self):
         return self.camera.snapshot()

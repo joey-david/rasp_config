@@ -45,7 +45,7 @@ class FakeMovement:
         self.robot = robot
         self.commands = []
 
-    def set_velocity(self, linear, angular, source=""):
+    def set_velocity(self, linear, angular, source="", observation=None):
         self.commands.append((linear, angular, source))
         self.robot.last_power = angular if angular else linear
         return {"ok": True}

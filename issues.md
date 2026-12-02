@@ -16,7 +16,7 @@
 
 - [x] Follow and lock-on issued wrong-side turns after a detected center crossing (fixed in offline replay).
 - [x] Lock-on kept turning during inference (bounded pulses centered a person in a live 20-cycle test).
-- [ ] Follow can act on an old detection without checking its age at motor start.
+- [x] Follow and lock-on pass the frame deadline to the wheel writer. An expired start or refresh stops motion in offline replay.
 - [x] Lock-on honors a requested track ID. Follow and lock-on retain their chosen track through short gaps and suppress motion on ambiguous crossings (offline replay).
 - [x] Follow reports requested motion even when edge safety vetoes it (follow now reports `phase="blocked"` with zero linear/turn and the cockpit displays safety vetoes).
 - [ ] Pushing fails in practice. At close range the detector can lose the object before contact is confirmed.
@@ -45,7 +45,7 @@
 
 ### Next — one observation and one motion result
 
-- [ ] Camera frame time begins after JPEG parsing/cropping. Follow bounds elapsed request time, while lock-on and other skills apply different freshness rules. Carry frame ID, local frame-ready time, capture mode and deadline through observation, selection and actuation. Measure camera buffering separately. Reject a late result even when inference succeeds. See `perception/camera.py`, `perception/vision.py`, `skills/follow.py`, `skills/lock_on.py`.
+- [~] Stream observations carry frame ID, local frame-ready time, capture mode and deadline to wheel writes. The watchdog also respects the observation deadline. Physical camera buffering still needs measurement.
 - [x] Removed the skill still-capture path. Contact and planning use the uninterrupted camera stream. Camera startup errors retry on the camera worker.
 - [x] One detector worker serves a single pending request slot. Newer skill requests supersede queued work, stale replies expire, and background scans run only while idle. The delayed-detector test in `tests/test_core.py` checks dispatch and publication order.
 - [x] Skills, planning and telemetry consume receiver-enriched detections. Historical sightings carry frame time and image-space positions. Removed both redundant map representations.
