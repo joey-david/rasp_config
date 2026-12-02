@@ -1,14 +1,16 @@
 """Bounded layer-2 visual navigation and object-contact skills."""
 
 import math
+import os
 import threading
 
 from mischief_common.filters import is_environmental
-from mischief_common.object_geometry import box_metrics, iou
+from mischief_common.object_geometry import box_metrics
+from perception.contact import displacement
 from perception.vision import (
     box_center_x,
     detect_all,
-    detect_pair_samples,
+    capture_detect_all,
     detect_target_samples,
     resolve_label,
 )
@@ -136,6 +138,7 @@ class ObjectSkills:
         if not det:
             return None, 0, meta, "target not found"
 
+        track = det.get("track_id")
         with self.robot.vision.exclusive():
             for cycle in range(1, MAX_CYCLES + 1):
                 if self._stop.is_set():
@@ -144,6 +147,8 @@ class ObjectSkills:
                     det, meta = detect_target_samples(
                         self.robot, label, box_center_x(det["box"]), attempts=3, timeout=1.5
                     )
+                    if contact and (not det or not track or det.get("track_id") != track):
+                        return None, cycle, meta, "contact target lost"
                     if not det:
                         if self._stop.is_set():
                             return None, cycle - 1, meta, "stopped"
@@ -170,7 +175,7 @@ class ObjectSkills:
                         confirmed, final_meta = detect_target_samples(
                             self.robot, label, cx, attempts=3, timeout=1.5
                         )
-                        if not confirmed:
+                        if not confirmed or not track or confirmed.get("track_id") != track:
                             return det, cycle, final_meta, "contact position not confirmed"
                         det, scale = confirmed, _scale(confirmed)
                         if scale < CONTACT_SCALE and confirmed["box"][3] < 0.96:
@@ -215,133 +220,100 @@ class ObjectSkills:
                 self.robot.stop(source="level2:go_to")
                 self._update(running=False, phase="failed" if self.current.get("phase") != "at-target" else "done")
 
-    def push(self, target):
+    def _contact_view(self, label, destination, track, dest_track):
+        frame, detections, meta = capture_detect_all(self.robot)
+        selected = []
+        for wanted, expected in ((label, track), (destination, dest_track)):
+            if not wanted:
+                continue
+            hits = [d for d in detections if d["label"] == wanted]
+            if len(hits) != 1 or hits[0].get("ambiguous") or not hits[0].get("track_id"):
+                raise ValueError(f"{wanted} lost or ambiguous")
+            if expected is not None and hits[0]["track_id"] != expected:
+                raise ValueError(f"{wanted} changed identity")
+            selected.append(hits[0])
+        boxes = [d["box"] for d in detections]
+        for d in detections:
+            if d in selected or is_environmental(d["label"]):
+                continue
+            if abs(box_center_x(d["box"]) - .5) < .16 and _scale(d) >= .48:
+                raise ValueError(f"path blocked by {d['label']}")
+        return frame, selected, boxes, meta
+
+    def _contact(self, target, destination=None):
+        action = "push_to" if destination is not None else "push"
         with self._run_lock:
             self._stop.clear()
+            result = {"ok": False, "action": action, "target": target, "push_cycles": 0}
             try:
-                target, label, resolve_meta = self._resolve(target)
-            except Exception as exc:
-                return {"ok": False, "action": "push", "error": str(exc)}
-            if label in NO_CONTACT:
-                return {"ok": False, "action": "push", "error": f"contact with {label!r} is not allowed"}
-            self.current = {
-                "running": True, "skill": "push", "phase": "acquire",
-                "target": target, "label": label, **resolve_meta,
-            }
-            print(f"[level2] push start target={target!r} label={label!r}", flush=True)
-            try:
-                det, cycles, meta, error = self._approach(target, label, contact=True)
-                if not error:
-                    ok, error = self._pulse(self._forward_power(), 0, 0.32, "push")
-                    if ok:
-                        self._update(phase="done")
-                return {
-                    "ok": not error, "action": "push", "target": target,
-                    "label": label, "cycles": cycles, "detection": det,
-                    "error": error or None, "vision": meta,
-                }
+                _, label, _ = self._resolve(target)
+                dest = self._resolve(destination)[1] if destination is not None else None
+                if label in NO_CONTACT or dest in NO_CONTACT:
+                    raise ValueError("contact with or toward living targets is not allowed")
+                allowed = {word.strip() for word in os.getenv("MOVABLE_LABELS", "").split(",")}
+                if label not in allowed:
+                    raise ValueError(f"{label} is not configured as movable")
+                if dest == label:
+                    raise ValueError("source and destination must differ")
+                self.current = {"running": True, "skill": action, "target": target, "phase": "acquire"}
+                det, cycles, _, error = self._approach(target, label, contact=True, ignored=(dest,))
+                result["cycles"] = cycles
+                if error or not det or not det.get("track_id"):
+                    raise ValueError(error or "contact target unconfirmed")
+                with self.robot.vision.exclusive():
+                    before, items, boxes, meta = self._contact_view(label, dest, det["track_id"], None)
+                    for _ in range(PUSH_TO_CYCLES if dest else 1):
+                        src = items[0]
+                        cx = box_center_x(src["box"])
+                        if src["box"][3] >= .98:
+                            raise ValueError("contact point outside view")
+                        if abs(cx-.5) > CENTER_TOLERANCE or _scale(src) < CONTACT_SCALE:
+                            raise ValueError("contact alignment lost")
+                        steer = 0.0
+                        if dest:
+                            dst = items[1]
+                            gap = _box_gap(src["box"], dst["box"])
+                            level = abs(src["box"][3] - dst["box"][3])
+                            if gap <= PUSH_TO_GAP:
+                                reason = ("objects already visually adjacent" if level <= PUSH_TO_GAP
+                                          else "overlap at different support heights")
+                                raise ValueError(reason)
+                            steer = max(-18., min(18., 50*(box_center_x(dst["box"])-cx)))
+                        ok, error = self._pulse(self._forward_power(), steer, PUSH_TO_PULSE, action)
+                        if not ok:
+                            raise ValueError(error)
+                        result["push_cycles"] += 1
+                        after, next_items, next_boxes, next_meta = self._contact_view(
+                            label, dest, src["track_id"], items[1]["track_id"] if dest else None)
+                        if self._stop.is_set() or next_meta["frame_id"] <= meta["frame_id"]:
+                            raise ValueError("push observation interrupted")
+                        evidence = displacement(before, after, src["box"], next_items[0]["box"],
+                                                boxes, next_boxes)
+                        result["evidence"] = evidence
+                        if not evidence or not evidence["moved"]:
+                            raise ValueError("target displacement unconfirmed")
+                        if not dest:
+                            break
+                        a, b = [item["box"] for item in next_items]
+                        if _box_gap(a,b) <= PUSH_TO_GAP:
+                            if abs(a[3]-b[3]) > PUSH_TO_GAP:
+                                raise ValueError("overlap at different support heights")
+                            break
+                        if _box_gap(a,b) >= gap and abs(a[3]-b[3]) >= level:
+                            raise ValueError("target did not approach destination")
+                        before, items, boxes, meta = after, next_items, next_boxes, next_meta
+                    else:
+                        raise ValueError("push cycle limit")
+                result.update(ok=True, outcome="visually adjacent after displacement" if dest else "visual displacement")
+            except (ValueError, OSError, RuntimeError) as exc:
+                result["error"] = str(exc)
             finally:
-                self.robot.stop(source="level2:push")
-                self._update(running=False)
+                self.robot.stop(source=action)
+                self._update(running=False, phase="done" if result["ok"] else "unverified")
+            return result
 
-    def _push_toward(self, source_label, destination_label):
-        best_gap = float("inf")
-        stalled = 0
-        last_direction = 0.0
-        last_meta = {}
-        for cycle in range(1, PUSH_TO_CYCLES + 1):
-            if self._stop.is_set():
-                return cycle - 1, last_direction, last_meta, "stopped"
-            src, dst, meta = detect_pair_samples(
-                self.robot, source_label, destination_label, attempts=3, timeout=1.5
-            )
-            if not src or not dst:
-                src, dst, meta = detect_pair_samples(
-                    self.robot, source_label, destination_label, attempts=3, timeout=2.0
-                )
-            if not src or not dst:
-                return cycle - 1, last_direction, meta, "source/destination pair lost"
-
-            direction = box_center_x(dst["box"]) - box_center_x(src["box"])
-            gap = _box_gap(src["box"], dst["box"])
-            overlap = iou(src["box"], dst["box"])
-            last_direction, last_meta = direction, meta
-            self._update(
-                phase="push-to-check",
-                push_cycle=cycle,
-                destination_offset=round(direction, 3),
-                destination_gap=round(gap, 3),
-                overlap=round(overlap, 3),
-            )
-            if overlap >= 0.01 or gap <= PUSH_TO_GAP:
-                print(
-                    f"[level2] push-to reached destination gap={gap:.3f} "
-                    f"overlap={overlap:.3f}",
-                    flush=True,
-                )
-                self._update(phase="done")
-                return cycle, direction, meta, ""
-
-            if gap < best_gap - 0.01:
-                best_gap, stalled = gap, 0
-            else:
-                stalled += 1
-                if stalled >= 4:
-                    return cycle, direction, meta, "push-to is not getting closer"
-
-            blocker = self._blocked(source_label, ignored=(destination_label,))
-            if blocker:
-                return cycle, direction, meta, f"path blocked by {blocker}"
-            steer = 0.0
-            if abs(direction) > 0.04:
-                steer = math.copysign(min(18.0, max(8.0, abs(direction) * 50)), direction)
-            ok, error = self._pulse(
-                self._forward_power(), steer, PUSH_TO_PULSE, "push-to"
-            )
-            if not ok:
-                return cycle, direction, meta, error
-        return PUSH_TO_CYCLES, last_direction, last_meta, "push-to cycle limit"
+    def push(self, target):
+        return self._contact(target)
 
     def push_to(self, source, destination):
-        with self._run_lock:
-            self._stop.clear()
-            try:
-                source, source_label, source_meta = self._resolve(source)
-                destination, destination_label, destination_meta = self._resolve(destination)
-            except Exception as exc:
-                return {"ok": False, "action": "push_to", "error": str(exc)}
-            if source_label in NO_CONTACT:
-                return {"ok": False, "action": "push_to", "error": f"contact with {source_label!r} is not allowed"}
-            if destination_label in NO_CONTACT:
-                return {"ok": False, "action": "push_to", "error": f"pushing toward {destination_label!r} is not allowed"}
-            if source_label == destination_label:
-                return {"ok": False, "action": "push_to", "error": "source and destination must resolve to different labels"}
-            self.current = {
-                "running": True, "skill": "push_to", "phase": "acquire",
-                "target": source, "destination": destination,
-                "label": source_label, "destination_label": destination_label,
-                "resolve": {"source": source_meta, "destination": destination_meta},
-            }
-            print(
-                f"[level2] push_to start source={source!r} destination={destination!r}",
-                flush=True,
-            )
-            try:
-                det, cycles, _, error = self._approach(
-                    source, source_label, contact=True, ignored=(destination_label,)
-                )
-                if error:
-                    return {"ok": False, "action": "push_to", "error": error, "cycles": cycles}
-                with self.robot.vision.exclusive():
-                    push_cycles, direction, meta, error = self._push_toward(
-                        source_label, destination_label
-                    )
-                return {
-                    "ok": not error, "action": "push_to", "source": source,
-                    "destination": destination, "cycles": cycles,
-                    "push_cycles": push_cycles, "direction": round(direction, 3),
-                    "error": error or None, "vision": meta,
-                }
-            finally:
-                self.robot.stop(source="level2:push_to")
-                self._update(running=False)
+        return self._contact(source, destination)

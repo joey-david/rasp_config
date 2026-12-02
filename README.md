@@ -139,7 +139,7 @@ http://127.0.0.1:8080/
 
 The cockpit can run `find`, `follow`, `go_to`, `push`, `push_to`, emotes, and
 level-3 autonomy. Keep `EDGE_SAFETY_ENABLED=1`. Contact actions from autonomy
-remain off unless `AUTONOMY_ALLOW_CONTACT=1`.
+remain off unless `AUTONOMY_ALLOW_CONTACT=1`. Both manual and autonomous pushes also require the source label in the Pi service’s comma-separated `MOVABLE_LABELS` setting. Leave it empty until the operator has selected a harmless movable object. Push results describe visual displacement relative to the support surface; loss of identity, floor texture, or bumper visibility can produce an unverified outcome.
 
 ## Motor Power Gauge
 

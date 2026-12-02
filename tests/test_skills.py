@@ -89,35 +89,22 @@ class ObjectSkillTests(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertIn("not allowed", result["error"])
 
-    def test_push_to_checks_again_until_source_reaches_destination(self):
-        source = {**DETECTION, "box": [0.4, 0.55, 0.6, 0.9]}
-        far = {**DETECTION, "label": "cup", "box": [0.7, 0.2, 0.82, 0.4]}
-        touching = {**DETECTION, "label": "cup", "box": [0.58, 0.7, 0.75, 0.9]}
+    @patch.dict("os.environ", {"MOVABLE_LABELS": "bottle"})
+    def test_push_to_requires_motion_and_matching_ground_position(self):
+        src = {**DETECTION, "box": [.4, .2, .6, .85], "track_id": "s"}
+        dst = {**DETECTION, "label": "cup", "box": [.75, .2, .9, .85], "track_id": "d"}
         skills = ObjectSkills(FakeRobot())
-        with (
-            patch(
-                "skills.objects.resolve_label",
-                side_effect=[("bottle", {}), ("cup", {})],
-            ),
-            patch.object(
-                skills,
-                "_approach",
-                return_value=(source, 1, {"confirmations": 3}, ""),
-            ),
-            patch.object(skills, "_blocked", return_value=None),
-            patch.object(skills, "_pulse", return_value=(True, "")) as pulse,
-            patch(
-                "skills.objects.detect_pair_samples",
-                side_effect=[
-                    (source, far, {"confirmations": 3}),
-                    (source, touching, {"confirmations": 3}),
-                ],
-            ),
-        ):
-            result = skills.push_to("bottle", "cup")
-        self.assertTrue(result["ok"])
-        self.assertEqual(result["push_cycles"], 2)
-        pulse.assert_called_once()
+        for bottom, moved, ok in [(.85, True, True), (.65, True, False), (.85, False, False)]:
+            final = {**dst, "box": [.58, .2, .8, bottom]}
+            with patch.object(skills, "_resolve", side_effect=lambda t: (t,t,{})), \
+                 patch.object(skills, "_approach", return_value=(src,1,{}, "")), \
+                 patch.object(skills, "_pulse", return_value=(True,"")), \
+                 patch("skills.objects.displacement", return_value={"moved": moved}), \
+                 patch("skills.objects.capture_detect_all", side_effect=[
+                     (b"a",[src,dst],{"frame_id":1}), (b"b",[src,final],{"frame_id":2}),
+                     (b"c",[],{"frame_id":3})]):
+                result = skills.push_to("bottle","cup")
+            self.assertEqual(result["ok"], ok, result)
 
     @patch(
         "skills.objects.resolve_label",
