@@ -7,7 +7,8 @@ import numpy as np
 from perception.odometry.heading import HeadingTracker
 import time
 
-from skills.runtime import HeadingSteer, StraightHeading
+from skills.runtime import HeadingSteer, StraightHeading, TurnRate
+from skills.tuning import TURN_MIN
 
 
 def scene(seed=4):
@@ -35,11 +36,14 @@ class HeadingTrackerTests(unittest.TestCase):
 
 
 class Gauge:
-    straight_trim = 2.0
     learned = None
 
-    def learn_straight_trim(self, trim):
-        self.learned = trim
+    @staticmethod
+    def straight_trim(direction="forward"):
+        return 2.0 if direction == "forward" else -2.0
+
+    def learn_straight_trim(self, trim, direction="forward"):
+        self.learned = (trim, direction)
 
 
 class StraightHeadingTests(unittest.TestCase):
@@ -55,7 +59,8 @@ class StraightHeadingTests(unittest.TestCase):
         self.assertAlmostEqual(trim, min(6.0, heading.bias + heading.KP * math.radians(5) + heading.KD * 0.2))
         self.assertEqual(heading.trim(drifted, now=1.1), trim)  # same frame: no double learning
         heading.finish()
-        self.assertEqual(robot.power_gauge.learned, heading.bias)
+        self.assertEqual(robot.power_gauge.learned, (heading.bias, "forward"))
+        self.assertEqual(StraightHeading(robot, reverse=True).bias, -2.0)
 
 
 class SteerRobot:
@@ -89,3 +94,21 @@ class HeadingSteerTests(unittest.TestCase):
             self.assertEqual(len(robot.commands), sent)
         finally:
             steer.close()
+
+
+class TurnRateTests(unittest.TestCase):
+    def test_starts_at_floor_and_adapts_power_to_measured_rate(self):
+        robot = type("Robot", (), {})()
+        turn = TurnRate(robot, sign=-1, moving=False, start_power=None)
+        self.assertEqual(turn.command({}), -TURN_MIN)  # no tracking yet: floor, in the key's direction
+
+        def feed(rate, frames=10):
+            base = time.time() - 0.15  # recent frames, 10 ms apart
+            for i in range(frames):
+                at = base + i / 100
+                turn.command({"heading_fresh": True, "heading_rate": rate, "frame_at": at}, now=turn.started + 0.1)
+            return turn.power
+
+        stalled = feed(0.0)
+        self.assertGreater(stalled, TURN_MIN)  # not turning: push harder
+        self.assertLess(feed(-3.0), stalled)  # turning left far too fast: back off

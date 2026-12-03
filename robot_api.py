@@ -1,7 +1,6 @@
 """Central robot facade. Web and skills call this, not hardware directly."""
 
 import time
-import math
 import os
 
 from autonomy import AutonomyController
@@ -23,10 +22,9 @@ from skills import find as find_skill
 from skills import follow as follow_skill
 from skills.objects import ObjectSkills
 from skills.power_gauge import PowerGauge
-from skills.runtime import StraightHeading
+from skills.runtime import StraightHeading, TurnRate
 from skills.tuning import FORWARD_MAX, TURN_MAX
 
-TURNING_SPEED_BUILDUP = 2
 
 
 class SkillMovement:
@@ -75,8 +73,9 @@ class RobotAPI:
         self._status_ttl = 0.1
         self._last_motion_seq = -1
         self._last_trace_command = None
-        self.key_turn_target = 0
-        self._key_heading = None  # StraightHeading while W alone is held
+        self._key_heading = None  # StraightHeading while W or S alone is held
+        self._key_turn = None     # TurnRate while A or D is held
+        self._turn_power = {}     # power the last turn of each kind ended with
 
     @property
     def direction(self):
@@ -137,8 +136,8 @@ class RobotAPI:
     def stop(self, seq=None, source="stop"):
         self._fresh_motion_seq(seq)
         self.control = {"mode": "idle", "keys": "", "source": source}
-        self.key_turn_target = 0
         self._end_key_heading()
+        self._key_turn = None
         self._status_at = 0.0
         was_moving = bool(self.motion.left or self.motion.right)
         out = self.motion.stop(source=source)
@@ -180,7 +179,6 @@ class RobotAPI:
         out = self.motion.set_velocity(linear, angular, source=source, action_id=self.owner.generation, observation=observation)
         return {"ok": True, **out}
 
-    # see video/script/curve_turn_tweak.png for new logic
     @owned_write
     def drive_keys(self, keys, power=None, seq=None):
         if not self._fresh_motion_seq(seq):
@@ -195,47 +193,27 @@ class RobotAPI:
 
         p = max(0, min(100, int(power if power is not None else self.motion.power)))
         y = int("w" in clean) - int("s" in clean)
+        x = int("d" in clean) - int("a" in clean)
+        sample = self.odometry.status()
 
-        turn_log = 0.3  # 0 = linear, 1 = full turn immediately
-        turn_log = max(0.0, min(1.0, turn_log))
-
-        step = TURNING_SPEED_BUILDUP * (2 if y == 0 else 1)
-
-        if "d" in clean:
-            if self.key_turn_target >= 0:
-                self.key_turn_target = min(100, self.key_turn_target + step)
-            else:
-                self.key_turn_target = step
-
-        elif "a" in clean:
-            if self.key_turn_target <= 0:
-                self.key_turn_target = max(-100, self.key_turn_target - step)
-            else:
-                self.key_turn_target = -step
-
-        else:
-            self.key_turn_target = 0
-
-        x = abs(self.key_turn_target) / 100.0
-
-        if x == 0:
-            turn = 0
-        elif turn_log >= 1:
-            turn = 100
-        elif turn_log <= 0:
-            turn = self.key_turn_target
-        else:
-            k = turn_log / (1.0 - turn_log)
-            curved = math.log1p(k * x) / math.log1p(k)
-            turn = math.copysign(curved * 100, self.key_turn_target)
-
-        if y > 0 and not turn:
-            # Plain W holds the heading it started on, like skill forward moves,
-            # and keeps learning the wheel balance while held.
-            self._key_heading = self._key_heading or StraightHeading(self)
-            turn = self._key_heading.trim(self.odometry.status())
-        else:
+        if x:
+            # A/D hold a measured turn rate rather than ramping raw power.
             self._end_key_heading()
+            kind = (x, bool(y))
+            if self._key_turn is None or (self._key_turn.sign, self._key_turn.moving) != kind:
+                self._key_turn = TurnRate(self, x, bool(y), self._turn_power.get(kind))
+            turn = self._key_turn.command(sample)
+            self._turn_power[kind] = self._key_turn.power
+        else:
+            self._key_turn = None
+            turn = 0.0
+            if y:
+                # Plain W or S holds the heading it started on and keeps
+                # learning that direction's wheel balance while held.
+                self._key_heading = self._key_heading or StraightHeading(self, reverse=y < 0)
+                turn = self._key_heading.trim(sample)
+            else:
+                self._end_key_heading()
         self._velocity(y * p, turn, "web")
         return self.drive_status()
 

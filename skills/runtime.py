@@ -136,9 +136,12 @@ class StraightHeading:
     KP, KD, KI = 10.0, 8.0, 20.0
     LEARN_BAND = 0.1  # rad; larger errors come from new aims, not wheel imbalance
 
-    def __init__(self, robot, limit=6.0):
+    def __init__(self, robot, limit=6.0, reverse=False):
+        # Heading feedback has the same sign in reverse (the turn command
+        # sets the wheel difference either way); only the balance differs.
+        self.direction = "reverse" if reverse else "forward"
         self.gauge = getattr(robot, "power_gauge", None)
-        self.bias = float(getattr(self.gauge, "straight_trim", 0.0) or 0.0)
+        self.bias = float(self.gauge.straight_trim(self.direction)) if self.gauge is not None else 0.0
         self.limit = limit
         self.ref = self.last_frame = None
 
@@ -159,7 +162,46 @@ class StraightHeading:
 
     def finish(self):
         if self.gauge is not None and self.ref is not None:
-            self.gauge.learn_straight_trim(self.bias)
+            self.gauge.learn_straight_trim(self.bias, self.direction)
+
+
+class TurnRate:
+    """Hold a turn rate measured on tracked points, for held A/D keys.
+
+    The target rate starts low and rises smoothly while the key is held.
+    Power starts from what the last turn of this kind needed (or the turn
+    floor) and integrates the rate error, so the robot moves at once and
+    the rate, not the power, ramps.
+    """
+
+    KI = 25.0  # power % per (rad/s error * s)
+
+    def __init__(self, robot, sign, moving, start_power):
+        self.robot, self.sign, self.moving = robot, sign, moving
+        # A pivot must clear breakaway; a turn while driving adds to forward power.
+        self.floor = 0.0 if moving else float(turn_bounds(robot)[0])
+        self.power = float(start_power if start_power is not None else self.floor)
+        self.started = time.monotonic()
+        self.last_frame = None
+        self.rate = 0.0
+
+    def target(self, now):
+        start, top = (0.3, 0.9) if self.moving else (0.45, 1.6)  # rad/s; 1.6 is ~90 deg/s
+        return start + (top - start) * min(1.0, (now - self.started) / 1.0)
+
+    def command(self, sample, now=None):
+        now = time.monotonic() if now is None else now
+        frame_at = sample.get("frame_at")
+        fresh = sample.get("heading_fresh") and 0 <= time.time() - (frame_at or 0) <= 0.2
+        if fresh and frame_at != self.last_frame:
+            measured = self.sign * float(sample.get("heading_rate") or 0.0)
+            self.rate += 0.5 * (measured - self.rate)  # light smoothing of per-frame rates
+            if self.last_frame is not None:
+                error = self.target(now) - self.rate
+                self.power += self.KI * error * (frame_at - self.last_frame)
+            self.last_frame = frame_at
+        self.power = max(self.floor - 8.0, min(100.0, self.power))
+        return self.sign * self.power
 
 
 class HeadingSteer:
@@ -249,7 +291,7 @@ def timed_velocity(
 
     # Forward travel starts from the learned wheel balance; a straight
     # command also holds its starting heading, refreshed every camera frame.
-    heading = StraightHeading(robot) if linear > 0 and hasattr(robot, "odometry") else None
+    heading = StraightHeading(robot, reverse=linear < 0) if linear and hasattr(robot, "odometry") else None
     hold = heading is not None and not angular
     deadline = time.monotonic() + duration
     result = None
