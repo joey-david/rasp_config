@@ -43,7 +43,12 @@ def _linear(box_height, offset, min_linear=FORWARD_MIN, max_linear=FORWARD_MAX):
 
 
 class StraightHeading:
-    """Hold the heading from the start of an uninterrupted straight segment."""
+    """Hold the heading from the start of an uninterrupted straight segment.
+
+    Uses the whole-band visual yaw rate. On recorded floor runs it matched
+    feature-tracked heading change; side-band averages read low wherever one
+    side was much nearer than the other.
+    """
 
     def __init__(self):
         self.reset()
@@ -58,7 +63,7 @@ class StraightHeading:
         if self.since is None:
             self.since = now
             return 0.0
-        rate = sample.get("background_yaw_rate")
+        rate = sample.get("rad_s")
         frame_at = sample.get("frame_at", 0.0)
         if (rate is None or not sample.get("fresh")
                 or not 0 <= now - frame_at <= .20 or frame_at - sample["dt"] < self.since):
