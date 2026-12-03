@@ -50,7 +50,7 @@ class StraightHeadingTests(unittest.TestCase):
         drifted = dict(heading_fresh=True, heading=math.radians(-5), heading_rate=-0.2, frame_at=1.1)
         trim = heading.trim(drifted, now=1.1)
         self.assertGreater(heading.bias, 2.0)  # drifting left raises the left wheel's share
-        self.assertAlmostEqual(trim, min(6.0, heading.bias + 30 * math.radians(5) + 4 * 0.2))
+        self.assertAlmostEqual(trim, min(6.0, heading.bias + heading.KP * math.radians(5) + heading.KD * 0.2))
         self.assertEqual(heading.trim(drifted, now=1.1), trim)  # same frame: no double learning
         heading.finish()
         self.assertEqual(robot.power_gauge.learned, heading.bias)

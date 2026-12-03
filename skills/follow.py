@@ -152,6 +152,7 @@ def follow(
                     max_fwd = min(robot.motion.power, max(max_fwd, min_fwd + 10))
                     span = (max_fwd - min_fwd) / 2
                     turn = span * raw_offset / PIVOT_DEADBAND if abs(raw_offset) > TURN_DEADBAND else 0.0
+                    floor_gap = abs(turn)
                     if abs(raw_offset) > TURN_DEADBAND:
                         heading = _end_straight(heading)
                     else:
@@ -162,7 +163,9 @@ def follow(
                         heading.limit = min(5., span)
                         yaw_trim = heading.trim(sample)
                         turn = yaw_trim
-                    linear = min(max_fwd - abs(turn), max(base_linear, min_fwd + abs(turn)))
+                        # Hold the slower wheel above breakaway, as in timed_velocity.
+                        floor_gap = heading.limit
+                    linear = min(max_fwd - abs(turn), max(base_linear, min_fwd + floor_gap))
                     result = robot.movement.set_velocity(linear, turn, source="follow", observation=meta)
                 else:
                     heading = _end_straight(heading)

@@ -130,7 +130,9 @@ class StraightHeading:
     the next segment, however short, starts balanced.
     """
 
-    KP, KD, KI = 30.0, 4.0, 20.0  # per rad, per rad/s, per rad*s
+    # Per rad, per rad/s, per rad*s. Tuned on the rug: KP 30 / KD 4 swung
+    # +-16 deg; 10 / 8 held a 3 s leg within +-6 deg.
+    KP, KD, KI = 10.0, 8.0, 20.0
 
     def __init__(self, robot, limit=6.0):
         self.gauge = getattr(robot, "power_gauge", None)
@@ -197,13 +199,17 @@ def timed_velocity(
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
-            turn = angular
-            if heading is not None:
-                trim = heading.trim(robot.odometry.status()) if hold else _clip(heading.bias, heading.limit)
-                turn = angular + trim
-            # Raise the command so the slower wheel keeps the requested power.
-            result = robot.movement.set_velocity(linear + abs(turn - angular), turn,
-                                                 source=source, observation=observation)
+            command, turn = linear, angular
+            if hold:
+                # Split the trim across both wheels around a base that keeps
+                # the slower one at or above breakaway; at the floor itself a
+                # small trim stalls one wheel and the robot swings.
+                turn = heading.trim(robot.odometry.status())
+                command = max(linear, forward_bounds(robot)[0] + heading.limit)
+            elif heading is not None:
+                turn = angular + _clip(heading.bias, heading.limit)
+                command = linear + abs(turn - angular)
+            result = robot.movement.set_velocity(command, turn, source=source, observation=observation)
             if result and result.get("ok") is False:
                 vetoed = True
                 break
