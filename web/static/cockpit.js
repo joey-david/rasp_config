@@ -232,7 +232,8 @@ function paintSafetyBadge(s = {}){
 
 function paintHeading(o = {}){
   // Heading from tracked scene points, relative to service start, wrapped to ±180°.
-  const deg = ((Number(o.heading || 0) * 180 / Math.PI + 540) % 360) - 180;
+  let deg = ((Number(o.heading || 0) * 180 / Math.PI + 540) % 360) - 180;
+  if(Math.abs(deg) < 0.05) deg = 0;  // avoid "-0.0"
   $("heading").textContent = `${deg >= 0 ? "+" : ""}${deg.toFixed(1)}° · ${o.heading_points ?? 0} pts`;
   $("headingDot").className = `dot ${o.heading_fresh ? "ok" : "warn"}`;
 }
@@ -259,44 +260,24 @@ function toggleDrawer(id){
   }
 }
 
-function renderSelectedProcedure(live = {}){
-  const sel = $("procSelect");
-  const setupEl = $("procSetup");
-  const stepsEl = $("procSteps");
-  if(!sel || !setupEl || !stepsEl) return;
-  const activeId = live.running && live.id ? live.id : sel.value;
-  const proc = procedures.find(p => p.id === activeId) || procedures[0];
-  if(!proc) return;
-  if(live.running && live.id && sel.value !== live.id) sel.value = live.id;
-  setupEl.textContent = proc.setup;
-  stepsEl.innerHTML = "";
-  const isThis = live.id === proc.id;
-  proc.steps.forEach((text, i) => {
-    const li = document.createElement("li");
-    li.textContent = text;
-    if(isThis && live.running && i === live.step_index) li.className = "active";
-    else if(isThis && i < (live.step_index ?? 0)) li.className = "done";
-    stepsEl.appendChild(li);
-  });
-}
-
+// ---- Test panel ----
 // Outcome → badge colour; fields worth showing per step, in order.
 const OUTCOME_CLASS = {passed: "ok", failed: "danger", vetoed: "danger", inconclusive: "warn", cancelled: "muted"};
 const STEP_FIELDS = {
   power_gauge: [["breakaway_turn", "Breakaway", "%"], ["min_turn", "Turn floor", "%"], ["trials", "Trials"], ["elapsed_s", "Time", " s"]],
-  find: [["elapsed_s", "Time", " s"], ["cycles", "Scans"], ["offset", "Final offset"], ["centered", "Centered"]],
-  lock: [["seen_pct", "Seen", "%"], ["mean_abs_offset", "Mean |offset|"], ["final_offset", "Final offset"],
+  find: [["elapsed_s", "Time", " s"], ["cycles", "Scans"], ["offset", "Offset"], ["centered", "Centered"]],
+  lock: [["seen_pct", "Seen", "%"], ["mean_abs_offset", "Mean offset"], ["final_offset", "Final offset"],
          ["centered_s", "Centered", " s"], ["reversals", "Reversals"], ["max_visibility_gap_s", "Longest gap", " s"]],
-  follow: [["seen_pct", "Seen", "%"], ["mean_abs_offset", "Mean |offset|"], ["fwd_pulses", "Forward cmds"],
-           ["turn_pulses", "Turn cmds"], ["reversals", "Reversals"], ["height_start", "Box height start"],
-           ["height_end", "Box height end"], ["veto", "Veto"]],
+  follow: [["seen_pct", "Seen", "%"], ["mean_abs_offset", "Mean offset"], ["reversals", "Reversals"],
+           ["fwd_pulses", "Fwd cmds"], ["height_start", "Box start"], ["height_end", "Box end"]],
   straight: [["end_heading_deg", "End drift", "°"], ["peak_heading_deg", "Peak drift", "°"],
-             ["heading_fresh_pct", "Tracked", "%"], ["balance_before", "Balance before"], ["balance_after", "Balance after"]],
+             ["heading_fresh_pct", "Tracked", "%"], ["balance_before", "Balance in"], ["balance_after", "Balance out"]],
 };
 const LIVE_FIELDS = [
-  ["heading_deg", "Heading drift", "°"], ["phase", "Phase"], ["raw_offset", "Target offset"], ["seen", "Seen"],
-  ["linear", "Forward"], ["turn", "Turn"], ["yaw_trim", "Heading trim"], ["veto", "Veto"],
+  ["heading_deg", "Drift", "°"], ["phase", "Phase"], ["raw_offset", "Offset"], ["turn", "Turn"],
+  ["linear", "Forward"], ["last_seen_deg", "Last seen", "°"], ["lost_s", "Lost", " s"], ["veto", "Veto"],
 ];
+let selectedProcId = localStorage.getItem("procId") || "";
 let procWasRunning = false;
 let shownRun = null;
 
@@ -305,23 +286,26 @@ function outcomeOf(r){ return r.outcome || (r.ok ? "passed" : r.error === "stopp
 function fmt(v, unit = ""){
   if(v == null || v === "") return null;
   if(typeof v === "boolean") return v ? "yes" : "no";
-  if(typeof v === "number") return `${Number.isInteger(v) ? v : v.toFixed(Math.abs(v) < 1 ? 3 : 1)}${unit}`;
+  if(typeof v === "number") return `${Number.isInteger(v) ? v : v.toFixed(Math.abs(v) < 1 ? 2 : 1)}${unit}`;
   return `${v}${unit}`;
-}
-
-function fillGrid(dl, rows){
-  dl.innerHTML = "";
-  for(const [label, value, cls] of rows){
-    if(value == null) continue;
-    const dt = document.createElement("dt"); dt.textContent = label;
-    const dd = document.createElement("dd"); dd.textContent = value; if(cls) dd.className = cls;
-    dl.append(dt, dd);
-  }
 }
 
 function driftClass(deg){
   const a = Math.abs(Number(deg));
   return a <= 5 ? "ok" : a <= 10 ? "warn" : "danger";
+}
+
+function renderTiles(box, rows){
+  box.innerHTML = "";
+  for(const [label, value, cls] of rows){
+    if(value == null) continue;
+    const tile = document.createElement("div");
+    tile.className = "tile";
+    const k = document.createElement("span"); k.className = "k"; k.textContent = label;
+    const v = document.createElement("span"); v.className = `v ${cls || ""}`; v.textContent = value;
+    tile.append(k, v);
+    box.appendChild(tile);
+  }
 }
 
 function badge(outcome){
@@ -331,32 +315,112 @@ function badge(outcome){
   return b;
 }
 
+function when(seconds){
+  const d = new Date((seconds || 0) * 1000);
+  const time = d.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", hour12: false});
+  return d.toDateString() === new Date().toDateString() ? time : `${d.toLocaleDateString([], {day: "numeric", month: "short"})} ${time}`;
+}
+
+function runTitle(run){
+  // Older logs carry numbered titles with durations, e.g. "4. Follow Approach (6 s, Edge-Safe)".
+  return (run.title || run.id).replace(/^\d+\.\s*/, "").replace(/\s*\(.*\)$/, "");
+}
+
+function procOptions(proc){
+  const saved = JSON.parse(localStorage.getItem(`procOpts:${proc.id}`) || "{}");
+  return Object.fromEntries((proc.options || []).map(o => [o.name, saved[o.name] ?? o.default]));
+}
+
+function renderProcList(live = {}){
+  const list = $("procList");
+  list.innerHTML = "";
+  for(const p of procedures){
+    const row = document.createElement("button");
+    const active = p.id === selectedProcId;
+    row.className = `proc-row${active ? " active" : ""}`;
+    row.setAttribute("role", "option");
+    row.setAttribute("aria-selected", String(active));
+    row.disabled = procedureRunning && !active;
+    const name = document.createElement("span");
+    name.textContent = p.title;
+    const meta = document.createElement("span");
+    meta.className = "meta mono";
+    const opts = procOptions(p);
+    meta.textContent = live.running && live.id === p.id ? "running" : opts.seconds != null ? `${opts.seconds} s` : "";
+    row.append(name, meta);
+    row.onclick = () => { selectedProcId = p.id; localStorage.setItem("procId", p.id); renderSelectedProcedure(live); };
+    list.appendChild(row);
+  }
+}
+
+function renderSelectedProcedure(live = {}){
+  if(live.running && live.id) selectedProcId = live.id;
+  const proc = procedures.find(p => p.id === selectedProcId) || procedures[0];
+  if(!proc) return;
+  selectedProcId = proc.id;
+  renderProcList(live);
+  $("procSetup").textContent = proc.setup;
+  const stepsEl = $("procSteps");
+  stepsEl.innerHTML = "";
+  for(const text of proc.steps){
+    const li = document.createElement("li");
+    li.textContent = text;
+    stepsEl.appendChild(li);
+  }
+  const box = $("procOptions");
+  if(box.dataset.proc !== proc.id){
+    box.dataset.proc = proc.id;
+    box.innerHTML = "";
+    const values = procOptions(proc);
+    for(const o of proc.options || []){
+      const field = document.createElement("label");
+      field.className = "opt";
+      const k = document.createElement("span"); k.className = "k"; k.textContent = o.label;
+      const wrap = document.createElement("span"); wrap.className = "opt-input";
+      const input = document.createElement("input");
+      Object.assign(input, {type: "number", min: o.min, max: o.max, step: o.unit === "%" ? 1 : 0.5, value: values[o.name]});
+      input.oninput = () => {
+        const saved = procOptions(proc);
+        saved[o.name] = Number(input.value);
+        localStorage.setItem(`procOpts:${proc.id}`, JSON.stringify(saved));
+        renderProcList(live);
+      };
+      const unit = document.createElement("span"); unit.className = "unit"; unit.textContent = o.unit;
+      wrap.append(input, unit);
+      field.append(k, wrap);
+      box.appendChild(field);
+    }
+  }
+  box.classList.toggle("hide", !(proc.options || []).length);
+  for(const input of box.querySelectorAll("input")) input.disabled = procedureRunning;
+}
+
 function renderRun(run){
   shownRun = run;
   const card = $("procResultCard");
   const box = $("procResult");
   if(!run || !run.results?.length){ card.classList.add("hide"); return; }
   card.classList.remove("hide");
-  const when = run.started_at ? new Date(run.started_at * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"}) : "";
-  $("procResultTitle").textContent = `${(run.title || run.id || "Result").replace(/^\d+\.\s*/, "")}${when ? " · " + when : ""}`;
+  $("procResultTitle").textContent = `${runTitle(run)}${run.started_at ? " · " + when(run.started_at) : ""}`;
   box.innerHTML = "";
   for(const r of run.results){
-    const block = document.createElement("div");
-    block.className = "step-result";
     const head = document.createElement("div");
-    head.className = "step-head";
+    head.className = "result-head";
     const name = document.createElement("span");
-    name.textContent = r.step;
+    name.textContent = r.step.replace("_", " ");
     head.append(name, badge(outcomeOf(r)));
-    const dl = document.createElement("dl");
-    dl.className = "metric-grid";
-    fillGrid(dl, (STEP_FIELDS[r.step] || []).map(([k, label, unit]) =>
+    const tiles = document.createElement("div");
+    tiles.className = "tiles";
+    renderTiles(tiles, (STEP_FIELDS[r.step] || []).map(([k, label, unit]) =>
       [label, fmt(r[k], unit), k.endsWith("heading_deg") ? driftClass(r[k]) : ""]));
-    const note = document.createElement("p");
-    note.className = "step-note";
-    note.textContent = r.error && r.error !== "stopped" ? r.error : (r.summary || "").replace(/^\w+ · /, "");
-    block.append(head, dl, note);
-    box.appendChild(block);
+    box.append(head, tiles);
+    const reason = r.veto || (r.error && r.error !== "stopped" ? r.error : "");
+    if(reason){
+      const note = document.createElement("p");
+      note.className = "step-note";
+      note.textContent = reason;
+      box.appendChild(note);
+    }
   }
 }
 
@@ -370,19 +434,22 @@ function renderHistory(runs = []){
   }
   for(const run of runs){
     const li = document.createElement("li");
-    const btn = document.createElement("button");
-    btn.className = "history-row";
-    const time = new Date((run.started_at || 0) * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
-    const title = document.createElement("span");
-    title.textContent = `${time} · ${(run.title || run.id).replace(/^\d+\.\s*/, "")}`;
+    const row = document.createElement("button");
+    row.className = "history-row";
+    const name = document.createElement("span");
+    name.className = "name";
+    name.textContent = runTitle(run);
+    const time = document.createElement("span");
+    time.className = "time mono";
+    time.textContent = when(run.started_at);
     const badges = document.createElement("span");
     badges.className = "badges";
     for(const r of run.results || []) badges.appendChild(badge(outcomeOf(r)));
     if(run.stopped && !(run.results || []).length) badges.appendChild(badge("cancelled"));
-    btn.append(title, badges);
-    btn.title = run.summary || "";
-    btn.onclick = () => renderRun(run);
-    li.appendChild(btn);
+    row.append(name, time, badges);
+    row.title = run.summary || "";
+    row.onclick = () => renderRun(run);
+    li.appendChild(row);
     list.appendChild(li);
   }
 }
@@ -390,25 +457,24 @@ function renderHistory(runs = []){
 function paintProcedure(proc = {}){
   procedureRunning = !!proc.running;
   const btn = $("procRunBtn");
-  btn.textContent = procedureRunning ? `Stop · ${proc.step_label || "running"}` : "Run Test";
-  btn.classList.toggle("danger", procedureRunning);
-  $("procSelect").disabled = procedureRunning;
+  btn.textContent = procedureRunning ? "Stop" : "Run";
+  btn.classList.toggle("stop", procedureRunning);
   $("procTarget").textContent = proc.running && proc.target ? proc.target : currentTarget();
 
-  const live = $("procLive");
-  live.classList.toggle("hide", !procedureRunning);
+  $("procLive").classList.toggle("hide", !procedureRunning);
   if(procedureRunning){
     const elapsed = proc.started_at ? Date.now() / 1000 - proc.started_at : 0;
-    $("procLiveTitle").textContent = `Step ${(proc.step_index ?? 0) + 1}/${proc.step_total || 1} · ${proc.step_label || ""}`;
-    $("procClock").textContent = `${elapsed.toFixed(1)} s`;
-    $("procProgress").style.width = `${100 * ((proc.step_index ?? 0) + 0.5) / (proc.step_total || 1)}%`;
+    const total = proc.options?.seconds;
+    $("procLiveTitle").textContent = proc.step_label || "Running";
+    $("procClock").textContent = total ? `${elapsed.toFixed(1)} / ${total} s` : `${elapsed.toFixed(1)} s`;
+    const share = total ? Math.min(1, elapsed / total) : ((proc.step_index ?? 0) + 0.5) / (proc.step_total || 1);
+    $("procProgress").style.width = `${100 * share}%`;
     const values = proc.live || {};
     const rows = LIVE_FIELDS.map(([k, label, unit]) =>
       [label, fmt(values[k], unit), k === "heading_deg" && values[k] != null ? driftClass(values[k]) : ""]);
-    if(values.left != null) rows.splice(1, 0, ["Wheels L/R", `${values.left}% / ${values.right}%`, ""]);
+    if(values.left != null) rows.splice(1, 0, ["Wheels", `${values.left}/${values.right}`, ""]);
     if(values.heading_fresh === false) rows.push(["Tracking", "lost", "warn"]);
-    fillGrid($("procLiveGrid"), rows);
-    if(proc.results?.length) renderRun(proc);
+    renderTiles($("procLiveGrid"), rows);
   }else if(procWasRunning){
     renderRun(proc);
     loadProcedures();
@@ -423,24 +489,14 @@ async function copyProcResult(){
     await navigator.clipboard.writeText(JSON.stringify(shownRun, null, 2));
     $("procCopyBtn").textContent = "Copied";
   }catch{
-    $("procCopyBtn").textContent = "Copy failed";
+    $("procCopyBtn").textContent = "Failed";
   }
-  setTimeout(() => { $("procCopyBtn").textContent = "Copy JSON"; }, 1400);
+  setTimeout(() => { $("procCopyBtn").textContent = "Copy"; }, 1400);
 }
 
 async function loadProcedures(){
-  const sel = $("procSelect");
   const data = await fetch("/api/procedures").then(r => r.json()).catch(() => ({procedures: []}));
   procedures = data.procedures || [];
-  const keep = sel.value;
-  sel.innerHTML = "";
-  for(const p of procedures){
-    const opt = document.createElement("option");
-    opt.value = p.id;
-    opt.textContent = p.title;
-    sel.appendChild(opt);
-  }
-  if(keep) sel.value = keep;
   renderSelectedProcedure(data.status || {});
   renderHistory(data.history || []);
   if(!shownRun && data.history?.length) renderRun(data.history[0]);
@@ -453,11 +509,12 @@ async function toggleProcedure(){
     refreshState();
     return;
   }
-  const id = $("procSelect").value;
-  if(!id) return;
+  const proc = procedures.find(p => p.id === selectedProcId);
+  if(!proc) return;
   const target = currentTarget();
-  debugLog("procedure:start-request", {id, target});
-  const out = await post("/skill/procedure", {id, target});
+  const options = procOptions(proc);
+  debugLog("procedure:start-request", {id: proc.id, target, options});
+  const out = await post("/skill/procedure", {id: proc.id, target, options});
   if(out.error) showError(out.error);
   refreshState();
 }
@@ -912,7 +969,6 @@ $("emoteSelect").addEventListener("change", e => {
   runEmote(name);
 });
 
-$("procSelect")?.addEventListener("change", () => renderSelectedProcedure(lastState.skill_runner?.procedure || {}));
 
 setInterval(() => { if(down.size) sendDrive() }, CONTROL_MS);
 setInterval(refreshState, 350);

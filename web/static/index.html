@@ -111,51 +111,47 @@
   </section>
 </aside>
 
-<aside id="procPanel" class="drawer proc-panel" aria-label="Test procedures">
+<aside id="procPanel" class="drawer proc-panel" aria-label="Tests">
   <div class="drawer-head">
-    <h2>Test Procedures</h2>
+    <h2>Tests</h2>
     <button class="close-btn" onclick="toggleDrawer('procPanel')" aria-label="Close tests">✕</button>
   </div>
 
-  <section class="card">
-    <label class="field">
-      <span class="label">Procedure</span>
-      <select id="procSelect" aria-label="Test procedure"></select>
-    </label>
-    <div class="proc-box">
-      <span class="label">Setup</span>
-      <p id="procSetup" class="proc-setup">Select a procedure to view setup instructions.</p>
-    </div>
-    <div class="proc-box">
-      <span class="label">Steps</span>
+  <div id="procList" class="proc-list" role="listbox" aria-label="Test procedure"></div>
+
+  <section class="proc-detail">
+    <p id="procSetup" class="proc-setup"></p>
+    <details class="proc-steps-wrap">
+      <summary>Steps</summary>
       <ol id="procSteps" class="proc-steps"></ol>
-    </div>
+    </details>
+    <div id="procOptions" class="proc-options"></div>
     <div class="proc-run">
-      <span class="label">Target <span id="procTarget" class="value mono">person</span></span>
-      <button id="procRunBtn" class="btn-accent" data-action="procedure" onclick="toggleProcedure()">Run Test</button>
+      <span class="chip" title="Target comes from the field in the bottom bar"><span class="target-icon">◎</span><span id="procTarget">person</span></span>
+      <button id="procRunBtn" class="run-btn" data-action="procedure" onclick="toggleProcedure()">Run</button>
     </div>
   </section>
 
-  <section id="procLive" class="card hide" aria-live="polite">
-    <div class="card-head">
-      <h3 id="procLiveTitle">Running</h3>
-      <span id="procClock" class="value mono">0.0 s</span>
+  <section id="procLive" class="proc-section hide" aria-live="polite">
+    <div class="section-head">
+      <span id="procLiveTitle" class="section-title">Running</span>
+      <span id="procClock" class="clock mono">0.0 s</span>
     </div>
     <div class="progress" aria-hidden="true"><span id="procProgress"></span></div>
-    <dl id="procLiveGrid" class="metric-grid"></dl>
+    <div id="procLiveGrid" class="tiles"></div>
   </section>
 
-  <section id="procResultCard" class="card hide">
-    <div class="card-head">
-      <h3 id="procResultTitle">Result</h3>
-      <button id="procCopyBtn" class="mini" onclick="copyProcResult()">Copy JSON</button>
+  <section id="procResultCard" class="proc-section hide">
+    <div class="section-head">
+      <span id="procResultTitle" class="section-title">Result</span>
+      <button id="procCopyBtn" class="mini" onclick="copyProcResult()" title="Copy the full result as JSON">Copy</button>
     </div>
     <div id="procResult" class="proc-result"></div>
   </section>
 
-  <section class="card">
-    <div class="card-head">
-      <h3>Recent runs</h3>
+  <section class="proc-section">
+    <div class="section-head">
+      <span class="section-title">Recent</span>
       <button class="mini" onclick="loadProcedures()">Refresh</button>
     </div>
     <ol id="procHistory" class="proc-history"><li class="muted">No runs yet.</li></ol>
