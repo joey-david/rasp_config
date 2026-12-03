@@ -28,10 +28,22 @@ class AngularSpeedEstimator:
             return None
 
         (dx, _), score = cv2.phaseCorrelate(self.prev, band)
+        # Side regions exclude the centered follow target. Forward expansion
+        # shifts the two sides apart; yaw shifts both in the same direction.
+        width = band.shape[1] // 4
+        sides = [cv2.phaseCorrelate(self.prev[:, region].copy(), band[:, region].copy())
+                 for region in (slice(0, width), slice(-width, None))]
+        sides_dx = [shift[0] for shift, _ in sides]
+        background_dx = sum(sides_dx) / 2
+        reliable = (min(response for _, response in sides) >= .35
+                    and max(map(abs, sides_dx)) < width / 4
+                    and abs(sides_dx[0] - sides_dx[1]) <= 1 + abs(background_dx))
+
         dt = max(1e-6, t - self.prev_t)
         self.prev, self.prev_t = band, t
 
         return {
+            "background_dx": background_dx if reliable else None,
             "rad_s": (dx / self.fx_px) / dt,
             "dx": dx,
             "dt": dt,

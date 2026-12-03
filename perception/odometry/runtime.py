@@ -113,6 +113,9 @@ class RobotOdometry:
         self.last = {
             "rad_s": rad_s,
             "visual_rad_s": angular["rad_s"],
+            "background_yaw_rate": (ANGULAR_SIGN * angular["background_dx"] /
+                                    (self.angular.fx_px * angular["dt"])
+                                    if angular["background_dx"] is not None else None),
             "fresh": angular_fresh,
             "score": angular["score"],
             "dx": angular["dx"],

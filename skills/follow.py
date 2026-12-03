@@ -42,6 +42,16 @@ def _linear(box_height, offset, min_linear=FORWARD_MIN, max_linear=FORWARD_MAX):
     return min_linear + distance * (max_linear - min_linear)
 
 
+def straight_trim(sample, since, limit):
+    """Damp observed yaw only on a fresh pair captured during straight travel."""
+    rate = sample.get("background_yaw_rate")
+    if (rate is None or not sample.get("fresh") or not since
+            or sample["frame_at"] - sample["dt"] < since
+            or not 0 <= time.time() - sample["frame_at"] <= .20):
+        return 0.0
+    return max(-limit, min(limit, -4.0 * rate))
+
+
 def follow(
     robot,
     target="person",
@@ -71,6 +81,7 @@ def follow(
         **resolve_meta,
     )
     loop, cx = 0, 0.5
+    straight_since = None
     steering = VisualTurnController(TURN_STOP_DEADBAND, alpha=0.72)
     try:
         with robot.vision.exclusive():
@@ -91,6 +102,7 @@ def follow(
                     det = None
                     meta["error"] = "detection deadline exceeded"
                 if not det:
+                    straight_since = None
                     steering = VisualTurnController(TURN_STOP_DEADBAND, alpha=0.72)
                     robot.movement.stop(source="follow")
                     _state.update(
@@ -119,7 +131,9 @@ def follow(
                 need_pivot = abs(raw_offset) > PIVOT_DEADBAND or (
                     base_linear == 0.0 and abs(raw_offset) > TURN_DEADBAND
                 )
+                yaw_trim = 0.0
                 if need_pivot:
+                    straight_since = None
                     linear = 0.0
                     turn = centering_turn(offset, min_turn, max_turn, TURN_STOP_DEADBAND) if turn_allowed else 0.0
                     if turn:
@@ -137,16 +151,28 @@ def follow(
                         result = None
                 elif base_linear > 0.0:
                     # Keep both wheels >= min_fwd while smoothly steering toward center.
+                    max_fwd = min(robot.motion.power, max(max_fwd, min_fwd + 6))
                     span = (max_fwd - min_fwd) / 2
                     turn = span * raw_offset / PIVOT_DEADBAND if abs(raw_offset) > TURN_DEADBAND else 0.0
+                    if turn or abs(raw_offset) > TURN_DEADBAND:
+                        straight_since = None
+                    else:
+                        # Preserve the forward floor. At the gauge ceiling use
+                        # a little motor headroom for the faster wheel only.
+                        sample = robot.odometry.status()
+                        yaw_trim = straight_trim(sample, straight_since, min(3., (max_fwd-min_fwd)/2))
+                        turn = yaw_trim
+                        straight_since = straight_since or time.time()
                     linear = min(max_fwd - abs(turn), max(base_linear, min_fwd + abs(turn)))
                     result = robot.movement.set_velocity(linear, turn, source="follow", observation=meta)
                 else:
+                    straight_since = None
                     linear = turn = 0.0
                     robot.movement.stop(source="follow")
                     result = None
                 veto = (result or {}).get("veto") or ""
                 if veto:
+                    straight_since = None
                     linear = turn = 0.0
                 _state.update(
                     phase="blocked" if veto else "follow" if linear else "turn" if turn else "hold",
@@ -157,6 +183,7 @@ def follow(
                     box=det["box"],
                     score=det.get("score"),
                     cx=round(cx, 3),
+                    yaw_trim=round(yaw_trim, 2),
                     raw_offset=round(raw_offset, 3),
                     offset=round(offset, 3),
                     height=round(box_height, 3),

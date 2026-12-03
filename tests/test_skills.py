@@ -33,6 +33,8 @@ class FakeReceiver:
 class FakeRobot:
     def __init__(self):
         self.movement = FakeMovement()
+        self.motion = type("Motion", (), {"power": 70})()
+        self.odometry = type("Odom", (), {"status": lambda _: {}})()
         self.vision = type("Vision", (), {"exclusive": lambda _: contextlib.nullcontext()})()
         self.perception = type("Perception", (), {"receiver": FakeReceiver()})()
         self.commands = []
