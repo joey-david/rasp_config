@@ -4,6 +4,7 @@ import math
 import threading
 import time
 
+from perception.odometry.runtime import DEFAULT_WIDTH
 from perception.vision import DETECT_URL, box_center_x, detect_target, resolve_label
 from skills.runtime import (
     centering_turn,
@@ -27,6 +28,9 @@ from skills.tuning import (
 DEFAULT_HZ = 10
 TARGET_HEIGHT = 0.68
 PIVOT_DEADBAND = 0.22
+# After this many detections without the locked track, accept the target
+# under a new track id: the detector renumbers a person who was occluded.
+REACQUIRE_MISSES = 3
 
 _stop = threading.Event()
 _state = SkillStatus({"running": False})
@@ -54,6 +58,15 @@ def _bearing_deg(robot, last_seen):
     return round(math.degrees(last_seen["heading"] - heading), 1)
 
 
+def _predicted_cx(robot, last_seen, fallback):
+    """Image x (0..1) where the last-seen heading lies, given the current tracked heading."""
+    heading = robot.odometry.status().get("heading")
+    if heading is None:
+        return fallback
+    cx = 0.5 + (last_seen["heading"] - heading) * robot.odometry.heading.fx_px / DEFAULT_WIDTH
+    return min(1.0, max(0.0, cx))
+
+
 def _forward_range(robot, max_forward=None):
     """Forward power range: gauge floor to a cap with room to steer."""
     min_fwd, max_fwd = forward_bounds(robot, FORWARD_MIN, FORWARD_MAX)
@@ -73,13 +86,15 @@ def follow(
     stop_on_loss=False,
     max_forward=None,
     pursue_s=1.5,
+    scan_deg=180.0,
 ):
     """Approach and track ``target``.
 
     ``max_forward`` caps forward power (%), between the gauge floor and the
     motor cap. After losing the target, the robot keeps driving toward the
     world heading it was last seen at for up to ``pursue_s`` seconds (for a
-    person stepping around a corner), then stops and waits.
+    person stepping around a corner), then turns in short pulses toward the
+    side it left from, up to ``scan_deg`` past that heading, and waits.
     """
 
     _stop.clear()
@@ -105,6 +120,7 @@ def follow(
     steering = VisualTurnController(TURN_STOP_DEADBAND, alpha=0.72)
     steer = None
     last_seen = None  # {"heading", "at", "offset", "height"} in the tracker's world frame
+    misses = 0
     try:
         # Inside the try: a stop racing this start cancels the worker, and
         # the finally below must still clear "running".
@@ -114,7 +130,12 @@ def follow(
                 loop += 1
                 started = time.monotonic()
                 try:
-                    det, meta = detect_target(robot, label, cx, detect_timeout, track_id=track_id)
+                    # A planner-assigned identity (stop_on_loss) stays strict.
+                    locked = track_id if stop_on_loss or misses < REACQUIRE_MISSES else None
+                    if locked is None and last_seen:
+                        # Prefer the candidate nearest where the target should appear now.
+                        cx = _predicted_cx(robot, last_seen, cx)
+                    det, meta = detect_target(robot, label, cx, detect_timeout, track_id=locked)
                 except Exception as e:
                     det, meta = None, {"error": str(e)}
                 meta = {"error": "", **(meta or {})}
@@ -127,20 +148,31 @@ def follow(
                     det = None
                     meta["error"] = "detection deadline exceeded"
                 if not det:
+                    misses += 1
                     steering = VisualTurnController(TURN_STOP_DEADBAND, alpha=0.72)
                     lost_for = time.monotonic() - last_seen["at"] if last_seen else None
                     pursuing = (lost_for is not None and lost_for < pursue_s and not stop_on_loss
                                 and last_seen["height"] < TARGET_HEIGHT)
+                    # Scan toward the side the target left from, measured on tracked heading.
+                    side = 1 if last_seen and last_seen["offset"] >= 0 else -1
+                    heading_now = robot.odometry.status().get("heading") if last_seen else None
+                    swept = (math.degrees(side * (heading_now - last_seen["heading"]))
+                             if last_seen and heading_now is not None else None)
+                    scanning = not pursuing and not stop_on_loss and swept is not None and swept < scan_deg
                     if pursuing:
                         # Head where the target was last seen. No detection backs
                         # these commands, so the pursuit window bounds them.
                         min_fwd, max_fwd = _forward_range(robot, max_forward)
                         steer.aim(last_seen["heading"], min_fwd, min_fwd, max_fwd, (max_fwd - min_fwd) / 2)
+                    elif scanning:
+                        steer.pause()
+                        min_turn, _ = turn_bounds(robot, TURN_MIN, TURN_MAX)
+                        timed_velocity(robot, _stop, 0.0, side * min_turn, 0.15, "follow", settle_seconds=0.05)
                     else:
                         steer.pause()
                         robot.movement.stop(source="follow")
                     _state.update(
-                        phase="pursue" if pursuing else "search",
+                        phase="pursue" if pursuing else "scan" if scanning else "search",
                         veto="",
                         cycle=loop,
                         seen=False,
@@ -156,6 +188,9 @@ def follow(
                     _stop.wait(max(0, period - (time.monotonic() - started)))
                     continue
 
+                if misses and det.get("track_id", track_id) != track_id:
+                    meta["reacquired"] = True
+                misses = 0
                 track_id = det.get("track_id", track_id)
                 cx = box_center_x(det["box"])
                 raw_offset = cx - 0.5

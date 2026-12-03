@@ -60,11 +60,13 @@ PROCEDURES = [
             {"name": "seconds", "label": "Duration", "unit": "s", "default": 6, "min": 2, "max": 120},
             {"name": "speed", "label": "Speed", "unit": "%", "default": 58, "min": 40, "max": 70},
             {"name": "pursue", "label": "Pursue", "unit": "s", "default": 1.5, "min": 0, "max": 5},
+            {"name": "scan", "label": "Scan", "unit": "°", "default": 180, "min": 0, "max": 360},
         ],
         "setup": "Place the robot 2–3 m from you, facing you, with clear floor between.",
         "steps": [
             "Check that Level 0 edge safety is ready and clear.",
-            "Run follow(target) while logging steering, reversals, and vetoes. On loss, drive toward where the target was last seen for the pursue time.",
+            "Run follow(target) while logging steering, reversals, and vetoes.",
+            "On loss, drive toward where the target was last seen for the pursue time, then turn toward the side it left from, up to the scan angle.",
             "Report height progress, pulse counts, and any safety vetoes.",
         ],
     },
@@ -194,7 +196,7 @@ def _step_find(robot, target: str) -> dict:
 
 def _step_straight(robot, seconds: float = 3.0, speed: float = 54.0) -> dict:
     gauge = getattr(robot, "power_gauge", None)
-    trim_before = getattr(gauge, "straight_trim", None)
+    trim_before = gauge.straight_trim() if gauge is not None else None
     start, _ = _heading(robot)
     if start is None:
         return {"step": "straight", "ok": False, "outcome": "inconclusive",
@@ -227,7 +229,7 @@ def _step_straight(robot, seconds: float = 3.0, speed: float = 54.0) -> dict:
         outcome = "inconclusive"
     else:
         outcome = "passed" if abs(end_deg) <= 5 and peak <= 10 else "failed"
-    trim_after = getattr(gauge, "straight_trim", None)
+    trim_after = gauge.straight_trim() if gauge is not None else None
     return {
         "step": "straight",
         "ok": outcome == "passed",
@@ -374,7 +376,8 @@ def _step_lock(robot, target: str, duration_s: float = 8.0) -> dict:
     )
 
 
-def _step_follow(robot, target: str, duration_s: float = 6.0, speed: float | None = None, pursue_s: float = 1.5) -> dict:
+def _step_follow(robot, target: str, duration_s: float = 6.0, speed: float | None = None,
+                 pursue_s: float = 1.5, scan_deg: float = 180.0) -> dict:
     safety = (robot.status(force=True).get("safety") or {}) if hasattr(robot, "status") else {}
     edge = safety.get("edge") or {}
     if edge.get("enabled") and (edge.get("danger") or not edge.get("ready")):
@@ -382,7 +385,7 @@ def _step_follow(robot, target: str, duration_s: float = 6.0, speed: float | Non
         return {"step": "follow", "ok": False, "error": reason, "summary": f"blocked: {reason}"}
     return _run_sampled_skill(
         robot,
-        lambda: follow_skill.follow(robot, target=target, max_forward=speed, pursue_s=pursue_s),
+        lambda: follow_skill.follow(robot, target=target, max_forward=speed, pursue_s=pursue_s, scan_deg=scan_deg),
         follow_skill.status,
         follow_skill.stop_follow,
         duration_s,
@@ -405,7 +408,7 @@ def run_procedure(robot, proc_id: str, target: str = "person", options: dict | N
         "find_bench": [("Turn away & find target", lambda: _step_find(robot, target))],
         "lock_bench": [(f"Lock-on ({seconds:g} s)", lambda: _step_lock(robot, target, seconds))],
         "follow_bench": [(f"Follow ({seconds:g} s)",
-                          lambda: _step_follow(robot, target, seconds, opts["speed"], opts["pursue"]))],
+                          lambda: _step_follow(robot, target, seconds, opts["speed"], opts["pursue"], opts["scan"]))],
         "straight_bench": [(f"Straight drive ({seconds:g} s)", lambda: _step_straight(robot, seconds, opts["speed"]))],
     }[proc["id"]]
 

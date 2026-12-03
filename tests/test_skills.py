@@ -219,6 +219,20 @@ class SharedTuningTests(unittest.TestCase):
 
 
 class FollowLifecycleTests(unittest.TestCase):
+    def test_reacquires_target_under_a_new_track_id_after_misses(self):
+        robot = FakeRobot()
+        robot.movement = type("Movement", (), {"stop": lambda *_, **__: {"ok": True},
+                                               "set_velocity": lambda *_, **__: {"ok": True}})()
+        person = {"label": "person", "score": 0.9, "box": [0.45, 0.2, 0.55, 0.5]}
+        lost = (None, {"error": "target identity uncertain"})
+        detect = [({**person, "track_id": "a"}, {}), lost, lost, lost, ({**person, "track_id": "b"}, {})]
+        with patch("skills.follow.resolve_label", return_value=("person", {})), \
+                patch("skills.follow.detect_target", side_effect=detect) as calls:
+            follow.follow(robot, target="person", cycles=5, hz=100)
+        locks = [call.kwargs["track_id"] for call in calls.call_args_list]
+        self.assertEqual(locks, [None, "a", "a", "a", None])  # lock dropped after 3 misses
+        self.assertEqual(follow.status()["track_id"], "b")
+
     def test_start_cancelled_by_a_racing_stop_still_clears_running(self):
         def cancelled(*_, **__):
             raise RuntimeError("action cancelled")
