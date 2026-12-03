@@ -218,5 +218,20 @@ class SharedTuningTests(unittest.TestCase):
         self.assertIsNone(status["box"])
 
 
+class FollowLifecycleTests(unittest.TestCase):
+    def test_start_cancelled_by_a_racing_stop_still_clears_running(self):
+        def cancelled(*_, **__):
+            raise RuntimeError("action cancelled")
+
+        robot = FakeRobot()
+        robot.movement = type("Movement", (), {"stop": lambda *_, **__: {"ok": True}})()
+        robot.owner = type("Owner", (), {"thread": staticmethod(cancelled)})()
+        with patch("skills.follow.resolve_label", return_value=("person", {})):
+            with self.assertRaises(RuntimeError):
+                follow.follow(robot, target="person")
+        self.assertFalse(follow.status()["running"])
+
+
 if __name__ == "__main__":
     unittest.main()
+

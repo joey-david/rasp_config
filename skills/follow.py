@@ -1,5 +1,6 @@
 """Follow a visible target using PC detections and local motion policy."""
 
+import math
 import threading
 import time
 
@@ -43,6 +44,25 @@ def _linear(box_height, offset, min_linear=FORWARD_MIN, max_linear=FORWARD_MAX):
     return min_linear + distance * (max_linear - min_linear)
 
 
+def _bearing_deg(robot, last_seen):
+    """Turn (degrees, + = right) from the current heading to where the target was last seen."""
+    if not last_seen:
+        return None
+    heading = robot.odometry.status().get("heading")
+    if heading is None:
+        return None
+    return round(math.degrees(last_seen["heading"] - heading), 1)
+
+
+def _forward_range(robot, max_forward=None):
+    """Forward power range: gauge floor to a cap with room to steer."""
+    min_fwd, max_fwd = forward_bounds(robot, FORWARD_MIN, FORWARD_MAX)
+    if max_forward is not None:
+        max_fwd = float(max_forward)
+    # Keep 10 points above the floor so steering can split across both wheels.
+    return min_fwd, min(robot.motion.power, max(max_fwd, min_fwd + 10))
+
+
 def follow(
     robot,
     target="person",
@@ -51,7 +71,17 @@ def follow(
     detect_timeout=0.45,
     track_id=None,
     stop_on_loss=False,
+    max_forward=None,
+    pursue_s=1.5,
 ):
+    """Approach and track ``target``.
+
+    ``max_forward`` caps forward power (%), between the gauge floor and the
+    motor cap. After losing the target, the robot keeps driving toward the
+    world heading it was last seen at for up to ``pursue_s`` seconds (for a
+    person stepping around a corner), then stops and waits.
+    """
+
     _stop.clear()
     target = str(target or "person").strip() or "person"
     period = 1 / max(1, float(hz))
@@ -73,8 +103,12 @@ def follow(
     )
     loop, cx = 0, 0.5
     steering = VisualTurnController(TURN_STOP_DEADBAND, alpha=0.72)
-    steer = HeadingSteer(robot, "follow")
+    steer = None
+    last_seen = None  # {"heading", "at", "offset", "height"} in the tracker's world frame
     try:
+        # Inside the try: a stop racing this start cancels the worker, and
+        # the finally below must still clear "running".
+        steer = HeadingSteer(robot, "follow")
         with robot.vision.exclusive():
             while not _stop.is_set() and (not cycles or loop < cycles):
                 loop += 1
@@ -93,17 +127,28 @@ def follow(
                     det = None
                     meta["error"] = "detection deadline exceeded"
                 if not det:
-                    steer.pause()
                     steering = VisualTurnController(TURN_STOP_DEADBAND, alpha=0.72)
-                    robot.movement.stop(source="follow")
+                    lost_for = time.monotonic() - last_seen["at"] if last_seen else None
+                    pursuing = (lost_for is not None and lost_for < pursue_s and not stop_on_loss
+                                and last_seen["height"] < TARGET_HEIGHT)
+                    if pursuing:
+                        # Head where the target was last seen. No detection backs
+                        # these commands, so the pursuit window bounds them.
+                        min_fwd, max_fwd = _forward_range(robot, max_forward)
+                        steer.aim(last_seen["heading"], min_fwd, min_fwd, max_fwd, (max_fwd - min_fwd) / 2)
+                    else:
+                        steer.pause()
+                        robot.movement.stop(source="follow")
                     _state.update(
-                        phase="search",
+                        phase="pursue" if pursuing else "search",
                         veto="",
                         cycle=loop,
                         seen=False,
                         box=None,
-                        linear=0,
-                        turn=0,
+                        linear=steer.linear if pursuing else 0,
+                        turn=steer.turn if pursuing else 0,
+                        lost_s=round(lost_for, 2) if lost_for is not None else None,
+                        last_seen_deg=_bearing_deg(robot, last_seen),
                         **meta,
                     )
                     if stop_on_loss:
@@ -116,8 +161,13 @@ def follow(
                 raw_offset = cx - 0.5
                 offset, turn_allowed = steering.update(raw_offset)
                 box_height = _height(det)
+                # World heading the target was seen at (tracked heading for that frame + box bearing).
+                aim = robot.odometry.aim_heading(meta.get("frame_id"), raw_offset)
+                if aim is not None:
+                    last_seen = {"heading": aim, "at": time.monotonic(),
+                                 "offset": round(raw_offset, 3), "height": round(box_height, 3)}
                 min_turn, max_turn = turn_bounds(robot, TURN_MIN, TURN_MAX)
-                min_fwd, max_fwd = forward_bounds(robot, FORWARD_MIN, FORWARD_MAX)
+                min_fwd, max_fwd = _forward_range(robot, max_forward)
                 base_linear = _linear(box_height, raw_offset, min_fwd, max_fwd)
                 need_pivot = abs(raw_offset) > PIVOT_DEADBAND or (
                     base_linear == 0.0 and abs(raw_offset) > TURN_DEADBAND
@@ -141,12 +191,10 @@ def follow(
                         robot.movement.stop(source="follow")
                         result = None
                 elif base_linear > 0.0:
-                    max_fwd = min(robot.motion.power, max(max_fwd, min_fwd + 10))
                     span = (max_fwd - min_fwd) / 2
                     # Aim at the world heading the target was seen at. The
                     # steering worker tracks it on scene points at camera rate
                     # until the next detection, so box latency does not lag steering.
-                    aim = robot.odometry.aim_heading(meta.get("frame_id"), raw_offset)
                     if aim is not None:
                         result = steer.aim(aim, base_linear, min_fwd, max_fwd, span, observation=meta)
                         linear, turn = steer.linear, steer.turn
@@ -188,9 +236,12 @@ def follow(
                     break
                 _stop.wait(max(0, period - (time.monotonic() - started)))
     finally:
-        steer.close()
-        robot.movement.stop(source="follow")
-        _state.update(running=False)
+        try:
+            if steer is not None:
+                steer.close()
+            robot.movement.stop(source="follow")
+        finally:
+            _state.update(running=False)
     final = status()
     return {"ok": bool(final.get("seen") and not final.get("veto") and not _stop.is_set()),
             "action": "follow", "cycles": loop, "track_id": track_id,

@@ -183,7 +183,7 @@ def handle_skill_post(path, body):
             return 400, {"ok": False, "error": f"unknown procedure: {proc_id!r}"}
         return _start_skill(
             "procedure",
-            lambda: run_procedure(robot, proc_id, target=target),
+            lambda: run_procedure(robot, proc_id, target=target, options=body.get("options")),
             {"ok": True, "skill": "procedure", "id": proc_id, "target": target},
         )
     if path != "/skill/lock-on":

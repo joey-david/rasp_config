@@ -26,7 +26,7 @@ LOG_PATH = Path(
 PROCEDURES = [
     {
         "id": "power_gauge",
-        "title": "1. Power Gauge",
+        "title": "Power Gauge",
         "setup": "Place the robot on flat floor with ~20 cm spin clearance and stay still.",
         "steps": [
             "Ramp in-place turn duty from 15%. Require continued rotation after gear play is taken up.",
@@ -35,7 +35,7 @@ PROCEDURES = [
     },
     {
         "id": "find_bench",
-        "title": "2. Find Person (Turn Away + Search)",
+        "title": "Find",
         "setup": "Sit 1–3 m from the robot, in its view, and stay still.",
         "steps": [
             "Turn the robot ~120° away from you in place.",
@@ -45,29 +45,39 @@ PROCEDURES = [
     },
     {
         "id": "lock_bench",
-        "title": "3. Lock-On Tracking (8 s)",
+        "title": "Lock-On",
+        "options": [{"name": "seconds", "label": "Duration", "unit": "s", "default": 8, "min": 2, "max": 60}],
         "setup": "Sit facing the robot. After 2 s, lean left, pause 2 s, then lean right.",
         "steps": [
-            "Run lock_on(target) for 8 s while logging offset and turn commands.",
+            "Run lock_on(target) while logging offset and turn commands.",
             "Compute mean offset, direction reversals, and seen rate.",
         ],
     },
     {
         "id": "follow_bench",
-        "title": "4. Follow Approach (6 s, Edge-Safe)",
+        "title": "Follow",
+        "options": [
+            {"name": "seconds", "label": "Duration", "unit": "s", "default": 6, "min": 2, "max": 120},
+            {"name": "speed", "label": "Speed", "unit": "%", "default": 58, "min": 40, "max": 70},
+            {"name": "pursue", "label": "Pursue", "unit": "s", "default": 1.5, "min": 0, "max": 5},
+        ],
         "setup": "Place the robot 2–3 m from you, facing you, with clear floor between.",
         "steps": [
             "Check that Level 0 edge safety is ready and clear.",
-            "Run follow(target) for 6 s while logging pulses, reversals, and vetoes.",
+            "Run follow(target) while logging steering, reversals, and vetoes. On loss, drive toward where the target was last seen for the pursue time.",
             "Report height progress, pulse counts, and any safety vetoes.",
         ],
     },
     {
         "id": "straight_bench",
-        "title": "5. Straight Drive (3 s)",
+        "title": "Straight Drive",
+        "options": [
+            {"name": "seconds", "label": "Duration", "unit": "s", "default": 3, "min": 1, "max": 10},
+            {"name": "speed", "label": "Speed", "unit": "%", "default": 54, "min": 40, "max": 70},
+        ],
         "setup": "Aim the robot down at least 2 m of clear floor. It drives about 1.5 m.",
         "steps": [
-            "Drive straight at the forward floor for 3 s with the shared heading hold.",
+            "Drive straight with the shared heading hold.",
             "Report end and peak heading drift from tracked scene points, and the learned wheel balance.",
         ],
     },
@@ -76,6 +86,18 @@ PROCEDURES = [
 _BY_ID = {p["id"]: p for p in PROCEDURES}
 _stop = threading.Event()
 _state = SkillStatus({"running": False})
+
+
+def _options(proc: dict, given: dict | None) -> dict:
+    """Clamp requested option values to each procedure's declared range."""
+    out = {}
+    for spec in proc.get("options", []):
+        try:
+            value = float((given or {}).get(spec["name"], spec["default"]))
+        except (TypeError, ValueError):
+            value = spec["default"]
+        out[spec["name"]] = max(spec["min"], min(spec["max"], value))
+    return out
 
 
 def list_procedures() -> list[dict]:
@@ -108,7 +130,8 @@ def _publish_live(robot, heading_start, fields=None) -> None:
         "left": motion.get("left"),
         "right": motion.get("right"),
     }
-    for key in ("phase", "seen", "offset", "raw_offset", "turn", "linear", "yaw_trim", "veto", "height"):
+    for key in ("phase", "seen", "offset", "raw_offset", "turn", "linear", "yaw_trim", "veto", "height",
+                "lost_s", "last_seen_deg"):
         if fields and fields.get(key) is not None:
             live[key] = fields[key]
     _state.update(live=live)
@@ -169,7 +192,7 @@ def _step_find(robot, target: str) -> dict:
     }
 
 
-def _step_straight(robot, seconds: float = 3.0) -> dict:
+def _step_straight(robot, seconds: float = 3.0, speed: float = 54.0) -> dict:
     gauge = getattr(robot, "power_gauge", None)
     trim_before = getattr(gauge, "straight_trim", None)
     start, _ = _heading(robot)
@@ -179,7 +202,7 @@ def _step_straight(robot, seconds: float = 3.0) -> dict:
     floor, _ = forward_bounds(robot)
     result = {}
     worker = robot.owner.thread(
-        lambda: result.update(timed_velocity(robot, _stop, floor, 0, seconds, "proc:straight") or {}),
+        lambda: result.update(timed_velocity(robot, _stop, max(floor, speed), 0, seconds, "proc:straight") or {}),
         name="straight")
     drift, fresh = [], 0
     while worker.is_alive():
@@ -351,7 +374,7 @@ def _step_lock(robot, target: str, duration_s: float = 8.0) -> dict:
     )
 
 
-def _step_follow(robot, target: str, duration_s: float = 6.0) -> dict:
+def _step_follow(robot, target: str, duration_s: float = 6.0, speed: float | None = None, pursue_s: float = 1.5) -> dict:
     safety = (robot.status(force=True).get("safety") or {}) if hasattr(robot, "status") else {}
     edge = safety.get("edge") or {}
     if edge.get("enabled") and (edge.get("danger") or not edge.get("ready")):
@@ -359,7 +382,7 @@ def _step_follow(robot, target: str, duration_s: float = 6.0) -> dict:
         return {"step": "follow", "ok": False, "error": reason, "summary": f"blocked: {reason}"}
     return _run_sampled_skill(
         robot,
-        lambda: follow_skill.follow(robot, target=target),
+        lambda: follow_skill.follow(robot, target=target, max_forward=speed, pursue_s=pursue_s),
         follow_skill.status,
         follow_skill.stop_follow,
         duration_s,
@@ -367,7 +390,7 @@ def _step_follow(robot, target: str, duration_s: float = 6.0) -> dict:
     )
 
 
-def run_procedure(robot, proc_id: str, target: str = "person") -> dict:
+def run_procedure(robot, proc_id: str, target: str = "person", options: dict | None = None) -> dict:
     proc = _BY_ID.get(str(proc_id or "").strip())
     if not proc:
         return {"ok": False, "error": f"unknown procedure: {proc_id!r}"}
@@ -375,12 +398,15 @@ def run_procedure(robot, proc_id: str, target: str = "person") -> dict:
     _stop.clear()
     target = str(target or "person").strip() or "person"
     started_at = time.time()
+    opts = _options(proc, options)
+    seconds = opts.get("seconds", 0.0)  # procedures without a duration ignore it
     plan = {
         "power_gauge": [("Calibrate min power", lambda: _step_power_gauge(robot))],
         "find_bench": [("Turn away & find target", lambda: _step_find(robot, target))],
-        "lock_bench": [("Lock-on tracking (8 s)", lambda: _step_lock(robot, target, 8.0))],
-        "follow_bench": [("Follow approach (6 s)", lambda: _step_follow(robot, target, 6.0))],
-        "straight_bench": [("Straight drive (3 s)", lambda: _step_straight(robot, 3.0))],
+        "lock_bench": [(f"Lock-on ({seconds:g} s)", lambda: _step_lock(robot, target, seconds))],
+        "follow_bench": [(f"Follow ({seconds:g} s)",
+                          lambda: _step_follow(robot, target, seconds, opts["speed"], opts["pursue"]))],
+        "straight_bench": [(f"Straight drive ({seconds:g} s)", lambda: _step_straight(robot, seconds, opts["speed"]))],
     }[proc["id"]]
 
     results = []
@@ -399,6 +425,7 @@ def run_procedure(robot, proc_id: str, target: str = "person") -> dict:
         summary="",
         error="",
         started_at=round(started_at, 3),
+        options=opts,
         live={},
     )
     print(f"[procedure] start id={proc['id']} target={target!r}", flush=True)
@@ -427,6 +454,7 @@ def run_procedure(robot, proc_id: str, target: str = "person") -> dict:
             "id": proc["id"],
             "title": proc["title"],
             "target": target,
+            "options": opts,
             "stopped": stopped,
             "started_at": round(started_at, 3),
             "elapsed_s": round(time.time() - started_at, 2),
