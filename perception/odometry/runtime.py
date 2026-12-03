@@ -12,6 +12,7 @@ except Exception:  # pragma: no cover - Pi runtime dependency
 
 from .angular import AngularSpeedEstimator
 from .heading import HeadingTracker
+from .looming import LoomingEstimator
 from .linear import LinearSpeedEstimator
 
 DEFAULT_FX_PX = float(os.environ.get("ODOMETRY_FX_PX", "48.5"))
@@ -27,6 +28,7 @@ class RobotOdometry:
         self.angular = AngularSpeedEstimator(fx_px=fx_px)
         self.linear = LinearSpeedEstimator()
         self.heading = HeadingTracker(fx_px=fx_px)
+        self.looming = LoomingEstimator()
         self._headings = deque(maxlen=60)  # (frame_id, heading): ~2 s at 30 Hz
         self.min_score = min_score
         self.last = {"rad_s": 0.0, "fresh": False, "score": 0.0}
@@ -90,6 +92,7 @@ class RobotOdometry:
         self.linear.prev = None
         self.linear.prev_t = None
         self.heading.restart()
+        self.looming.reset()
         self._frame_id = None
         self.last = {"rad_s": 0.0, "fresh": False, "score": 0.0}
 
@@ -104,6 +107,7 @@ class RobotOdometry:
         angular = self.angular.update(gray, frame_at)
         linear = self.linear.update(gray, frame_at)
         tracked = self.heading.update(gray, frame_at) or {}
+        looming = self.looming.update(gray, frame_at) or {}
         if tracked.get("fresh"):
             self._headings.append((frame_id, self.heading.heading))
         # Heading in radians from tracked scene points; positive = turned right.
@@ -112,6 +116,9 @@ class RobotOdometry:
             "heading_rate": tracked.get("rate", 0.0),
             "heading_points": tracked.get("points", 0),
             "heading_fresh": bool(tracked.get("fresh")),
+            # Seconds to contact in the left, center and right thirds (10 = clear).
+            "ttc": looming.get("ttc", self.looming.ttc()),
+            "ttc_fresh": bool(looming.get("fresh")),
         }
         if not angular or not linear:
             self.last = {
@@ -153,5 +160,5 @@ class RobotOdometry:
     def status(self):
         sample = dict(self.last)
         if not 0 <= time.time() - sample.get("frame_at", 0) <= 0.5:
-            sample.update(fresh=False, linear_fresh=False, heading_fresh=False)
+            sample.update(fresh=False, linear_fresh=False, heading_fresh=False, ttc_fresh=False)
         return sample

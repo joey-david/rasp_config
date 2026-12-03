@@ -5,6 +5,7 @@ import cv2
 import numpy as np
 
 from perception.odometry.heading import HeadingTracker
+from perception.odometry.looming import LoomingEstimator
 import time
 
 from skills.runtime import HeadingSteer, StraightHeading, TurnRate
@@ -112,3 +113,28 @@ class TurnRateTests(unittest.TestCase):
         stalled = feed(0.0)
         self.assertGreater(stalled, TURN_MIN)  # not turning: push harder
         self.assertLess(feed(-3.0), stalled)  # turning left far too fast: back off
+
+
+class ObstacleTests(unittest.TestCase):
+    def test_approaching_texture_looms_and_a_still_one_does_not(self):
+        image = scene(7)
+        still, closing = LoomingEstimator(smoothing=1.0), LoomingEstimator(smoothing=1.0)
+        still.update(image, 0.0)
+        closing.update(image, 0.0)
+        zoom = cv2.warpAffine(image, cv2.getRotationMatrix2D((79.5, 59.5), 0, 1.05), (160, 120))
+        self.assertEqual(still.update(image, 0.1)["ttc"], [10.0] * 3)
+        # 5 % growth in 0.1 s is about 2 s to contact.
+        self.assertTrue(all(1.0 < t < 3.5 for t in closing.update(zoom, 0.1)["ttc"]))
+
+    def test_detours_toward_the_open_side_then_returns_and_flags_walls(self):
+        heading = StraightHeading(type("Robot", (), {})())
+        base = dict(heading_fresh=True, heading=0.0, heading_rate=0.0, ttc_fresh=True)
+        now = time.time()
+        heading.trim(dict(base, frame_at=now, ttc=[10, 10, 10]), now=now)
+        turn = heading.trim(dict(base, frame_at=now, ttc=[1.2, 1.0, 6.0]), now=now)
+        self.assertGreater(turn, 0)  # right is open: steer right
+        self.assertFalse(heading.blocked)
+        later = now + heading.DETOUR_HOLD_S + 0.1
+        self.assertAlmostEqual(heading.trim(dict(base, frame_at=later, ttc=[10, 10, 10]), now=later), 0.0)
+        heading.trim(dict(base, frame_at=later, ttc=[1.0, 1.1, 1.2]), now=later)
+        self.assertTrue(heading.blocked)

@@ -28,6 +28,7 @@ from skills.tuning import (
 DEFAULT_HZ = 10
 TARGET_HEIGHT = 0.68
 PIVOT_DEADBAND = 0.22
+AVOID_MAX_HEIGHT = 0.45  # box height (fraction of frame) above which the target is the looming thing
 # After this many detections without the locked track, accept the target
 # under a new track id: the detector renumbers a person who was occluded.
 REACQUIRE_MISSES = 3
@@ -231,7 +232,10 @@ def follow(
                     # steering worker tracks it on scene points at camera rate
                     # until the next detection, so box latency does not lag steering.
                     if aim is not None:
-                        result = steer.aim(aim, base_linear, min_fwd, max_fwd, span, observation=meta)
+                        # Close up, the target itself fills the center and looms:
+                        # only steer around obstacles while it is still small.
+                        result = steer.aim(aim, base_linear, min_fwd, max_fwd, span, observation=meta,
+                                           avoid=box_height < AVOID_MAX_HEIGHT)
                         linear, turn = steer.linear, steer.turn
                         yaw_trim = turn
                     else:

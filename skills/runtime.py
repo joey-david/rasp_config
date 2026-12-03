@@ -1,5 +1,6 @@
 """Small runtime helpers shared by actuating skills."""
 
+import math
 import threading
 import time
 
@@ -129,12 +130,22 @@ class StraightHeading:
     balance: it starts from the power gauge's saved value, integrates the
     heading error while driving, and goes back to the gauge in ``finish`` so
     the next segment, however short, starts balanced.
+
+    Driving forward, it also steers around what looms ahead: when the
+    center's time to contact drops and one side is clearly more open, the
+    held heading shifts toward that side, stays shifted until the center
+    has been clear for a moment, then returns. ``blocked`` reports a wall
+    (every sector close) for callers that should stop.
     """
 
     # Per rad, per rad/s, per rad*s. Tuned on the rug: KP 30 / KD 4 swung
     # +-16 deg; 10 / 8 held a 3 s leg within +-6 deg.
     KP, KD, KI = 10.0, 8.0, 20.0
     LEARN_BAND = 0.1  # rad; larger errors come from new aims, not wheel imbalance
+    # Seconds to contact (see perception/odometry/looming.py). Open floor
+    # never read below 2.6 s; collisions fell to ~1 s.
+    AVOID_TTC, WALL_TTC, OPEN_MARGIN = 1.8, 1.5, 0.8
+    DETOUR, DETOUR_HOLD_S = math.radians(25), 1.2
 
     def __init__(self, robot, limit=6.0, reverse=False):
         # Heading feedback has the same sign in reverse (the turn command
@@ -144,6 +155,21 @@ class StraightHeading:
         self.bias = float(self.gauge.straight_trim(self.direction)) if self.gauge is not None else 0.0
         self.limit = limit
         self.ref = self.last_frame = None
+        self.avoid = not reverse  # the camera only sees ahead
+        self.detour, self.detour_until, self.blocked = 0.0, 0.0, False
+
+    def _detour(self, sample, now):
+        """Heading offset (rad) that steers around a looming obstacle."""
+        if self.avoid and sample.get("ttc_fresh"):
+            left, center, right = sample["ttc"]
+            self.blocked = max(left, center, right) < self.WALL_TTC
+            if center < self.AVOID_TTC and max(left, right) > center + self.OPEN_MARGIN:
+                if not self.detour:
+                    self.detour = self.DETOUR if right > left else -self.DETOUR
+                self.detour_until = now + self.DETOUR_HOLD_S
+        if now > self.detour_until:
+            self.detour = 0.0
+        return self.detour
 
     def trim(self, sample, now=None):
         """Angular command for this instant (+ speeds up the left wheel)."""
@@ -153,7 +179,7 @@ class StraightHeading:
             return _clip(self.bias, self.limit)
         if self.ref is None:
             self.ref = sample["heading"]
-        error = sample["heading"] - self.ref  # radians, + = drifted right
+        error = sample["heading"] - (self.ref + self._detour(sample, now))  # radians, + = right of aim
         if self.last_frame is not None and frame_at != self.last_frame and abs(error) < self.LEARN_BAND:
             step = self.KI * error * (frame_at - self.last_frame)
             self.bias = _clip(self.bias - step, STRAIGHT_TRIM_LIMIT)
@@ -232,6 +258,11 @@ class HeadingSteer:
         # Caller holds the lock. Keep the slower wheel above breakaway.
         linear, floor, ceiling, observation = self._plan
         turn = self.hold.trim(self.robot.odometry.status())
+        if self.hold.blocked:
+            self.robot.movement.stop(source=self.source)
+            self._plan = None
+            self.turn = self.linear = 0.0
+            return {"ok": False, "veto": "obstacle ahead"}
         command = min(ceiling - abs(turn), max(linear, floor + self.hold.limit))
         result = self.robot.movement.set_velocity(command, turn, source=self.source, observation=observation)
         self.turn, self.linear = turn, command
@@ -239,9 +270,9 @@ class HeadingSteer:
             self._plan = None
         return result
 
-    def aim(self, heading, linear, floor, ceiling, limit, observation=None):
+    def aim(self, heading, linear, floor, ceiling, limit, observation=None, avoid=True):
         with self._lock:
-            self.hold.ref, self.hold.limit = heading, limit
+            self.hold.ref, self.hold.limit, self.hold.avoid = heading, limit, avoid
             self._plan = (linear, floor, ceiling, observation)
             return self._command()
 
@@ -307,10 +338,14 @@ def timed_velocity(
                 # the slower one at or above breakaway; at the floor itself a
                 # small trim stalls one wheel and the robot swings.
                 turn = heading.trim(robot.odometry.status())
-                command = max(linear, forward_bounds(robot)[0] + heading.limit)
+                if heading.blocked:
+                    result = {"ok": False, "veto": "obstacle ahead"}
+                    vetoed = True
+                    break
+                command = math.copysign(max(abs(linear), forward_bounds(robot)[0] + heading.limit), linear)
             elif heading is not None:
                 turn = angular + _clip(heading.bias, heading.limit)
-                command = linear + abs(turn - angular)
+                command = math.copysign(abs(linear) + abs(turn - angular), linear)
             result = robot.movement.set_velocity(command, turn, source=source, observation=observation)
             if result and result.get("ok") is False:
                 vetoed = True
