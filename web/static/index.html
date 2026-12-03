@@ -26,8 +26,12 @@
         <span id="minPower" class="value mono">35%</span>
       </div>
       <div class="metric">
-        <span class="label">Yaw</span>
-        <span id="odo" class="value mono">0.00 rad/s</span>
+        <span class="label"><span id="headingDot" class="dot"></span>Heading</span>
+        <span id="heading" class="value mono">–</span>
+      </div>
+      <div class="metric">
+        <span class="label">Balance</span>
+        <span id="balance" class="value mono" title="Learned wheel balance for straight travel (+ = left wheel faster)">0.0</span>
       </div>
       <div class="metric metric-vision">
         <span class="label"><span id="visionDot" class="dot"></span>Vision</span>
@@ -126,8 +130,35 @@
       <span class="label">Steps</span>
       <ol id="procSteps" class="proc-steps"></ol>
     </div>
-    <div id="procResult" class="proc-result hide"></div>
-    <button id="procRunBtn" class="btn-accent" data-action="procedure" onclick="toggleProcedure()">Run Test</button>
+    <div class="proc-run">
+      <span class="label">Target <span id="procTarget" class="value mono">person</span></span>
+      <button id="procRunBtn" class="btn-accent" data-action="procedure" onclick="toggleProcedure()">Run Test</button>
+    </div>
+  </section>
+
+  <section id="procLive" class="card hide" aria-live="polite">
+    <div class="card-head">
+      <h3 id="procLiveTitle">Running</h3>
+      <span id="procClock" class="value mono">0.0 s</span>
+    </div>
+    <div class="progress" aria-hidden="true"><span id="procProgress"></span></div>
+    <dl id="procLiveGrid" class="metric-grid"></dl>
+  </section>
+
+  <section id="procResultCard" class="card hide">
+    <div class="card-head">
+      <h3 id="procResultTitle">Result</h3>
+      <button id="procCopyBtn" class="mini" onclick="copyProcResult()">Copy JSON</button>
+    </div>
+    <div id="procResult" class="proc-result"></div>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <h3>Recent runs</h3>
+      <button class="mini" onclick="loadProcedures()">Refresh</button>
+    </div>
+    <ol id="procHistory" class="proc-history"><li class="muted">No runs yet.</li></ol>
   </section>
 </aside>
 

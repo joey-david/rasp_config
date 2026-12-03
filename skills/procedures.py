@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import math
+from collections import deque
 import os
 from pathlib import Path
 from statistics import median
@@ -12,7 +14,7 @@ import time
 from skills import find as find_skill
 from skills import follow as follow_skill
 from skills import lock_on as lock_skill
-from skills.runtime import SkillStatus, timed_velocity, turn_bounds
+from skills.runtime import SkillStatus, forward_bounds, timed_velocity, turn_bounds
 
 LOG_PATH = Path(
     os.environ.get(
@@ -25,7 +27,7 @@ PROCEDURES = [
     {
         "id": "power_gauge",
         "title": "1. Power Gauge",
-        "setup": "Place robot on the flat table with ~20 cm spin clearance and stay still.",
+        "setup": "Place the robot on flat floor with ~20 cm spin clearance and stay still.",
         "steps": [
             "Ramp in-place turn duty from 15%. Require continued rotation after gear play is taken up.",
             "Confirm both turn directions and save the minimum power floor.",
@@ -34,7 +36,7 @@ PROCEDURES = [
     {
         "id": "find_bench",
         "title": "2. Find Person (Turn Away + Search)",
-        "setup": "Sit at the far end of the table (~1–2 m away) facing the robot.",
+        "setup": "Sit 1–3 m from the robot, in its view, and stay still.",
         "steps": [
             "Turn the robot ~120° away from you in place.",
             "Run find(target) to scan back and center on you.",
@@ -53,7 +55,7 @@ PROCEDURES = [
     {
         "id": "follow_bench",
         "title": "4. Follow Approach (6 s, Edge-Safe)",
-        "setup": "Place robot at the far end of the clear table facing you (~1–2 m). Keep a hand ready near edges.",
+        "setup": "Place the robot 2–3 m from you, facing you, with clear floor between.",
         "steps": [
             "Check that Level 0 edge safety is ready and clear.",
             "Run follow(target) for 6 s while logging pulses, reversals, and vetoes.",
@@ -61,14 +63,12 @@ PROCEDURES = [
         ],
     },
     {
-        "id": "full_suite",
-        "title": "5. Full Suite (Gauge → Find → Lock → Follow)",
-        "setup": "Robot at far end of the clear table facing you (~1–2 m). Stay still for Gauge, lean left/right in Lock, guard edges in Follow.",
+        "id": "straight_bench",
+        "title": "5. Straight Drive (3 s)",
+        "setup": "Aim the robot down at least 2 m of clear floor. It drives about 1.5 m.",
         "steps": [
-            "Calibrate minimum breakaway power.",
-            "Turn away and run find(target).",
-            "Track with lock_on(target) for 6 s.",
-            "Approach with follow(target) for 6 s.",
+            "Drive straight at the forward floor for 3 s with the shared heading hold.",
+            "Report end and peak heading drift from tracked scene points, and the learned wheel balance.",
         ],
     },
 ]
@@ -89,6 +89,29 @@ def _append_log(record: dict) -> None:
             f.write(json.dumps(record) + "\n")
     except Exception as exc:
         print(f"[procedure] log write failed: {exc}", flush=True)
+
+
+def _heading(robot) -> tuple[float | None, bool]:
+    odometry = getattr(robot, "odometry", None)
+    sample = odometry.status() if odometry is not None else {}
+    return sample.get("heading"), bool(sample.get("heading_fresh"))
+
+
+def _publish_live(robot, heading_start, fields=None) -> None:
+    """Expose what the cockpit shows while a step runs."""
+    heading, fresh = _heading(robot)
+    motion = robot.motion.status() if hasattr(getattr(robot, "motion", None), "status") else {}
+    drift = math.degrees(heading - heading_start) if heading is not None and heading_start is not None else None
+    live = {
+        "heading_deg": round(drift, 1) if drift is not None else None,
+        "heading_fresh": fresh,
+        "left": motion.get("left"),
+        "right": motion.get("right"),
+    }
+    for key in ("phase", "seen", "offset", "raw_offset", "turn", "linear", "yaw_trim", "veto", "height"):
+        if fields and fields.get(key) is not None:
+            live[key] = fields[key]
+    _state.update(live=live)
 
 
 def _step_power_gauge(robot) -> dict:
@@ -146,8 +169,60 @@ def _step_find(robot, target: str) -> dict:
     }
 
 
+def _step_straight(robot, seconds: float = 3.0) -> dict:
+    gauge = getattr(robot, "power_gauge", None)
+    trim_before = getattr(gauge, "straight_trim", None)
+    start, _ = _heading(robot)
+    if start is None:
+        return {"step": "straight", "ok": False, "outcome": "inconclusive",
+                "error": "no tracked heading", "summary": "inconclusive · no tracked heading"}
+    floor, _ = forward_bounds(robot)
+    result = {}
+    worker = robot.owner.thread(
+        lambda: result.update(timed_velocity(robot, _stop, floor, 0, seconds, "proc:straight") or {}),
+        name="straight")
+    drift, fresh = [], 0
+    while worker.is_alive():
+        heading, ok = _heading(robot)
+        if heading is not None:
+            drift.append(math.degrees(heading - start))
+            fresh += ok
+        _publish_live(robot, start, {"phase": "straight"})
+        _stop.wait(0.05)
+    worker.join(timeout=1.0)
+    _stop.wait(0.3)  # let the last frames land before reading the end heading
+    end, _ = _heading(robot)
+    end_deg = round(math.degrees(end - start), 1)
+    peak = round(max(map(abs, drift), default=0.0), 1)
+    fresh_pct = round(100 * fresh / len(drift)) if drift else 0
+    veto = result.get("veto") or ""
+    if _stop.is_set():
+        outcome = "cancelled"
+    elif veto:
+        outcome = "vetoed"
+    elif fresh_pct < 60:
+        outcome = "inconclusive"
+    else:
+        outcome = "passed" if abs(end_deg) <= 5 and peak <= 10 else "failed"
+    trim_after = getattr(gauge, "straight_trim", None)
+    return {
+        "step": "straight",
+        "ok": outcome == "passed",
+        "outcome": outcome,
+        "elapsed_s": seconds,
+        "end_heading_deg": end_deg,
+        "peak_heading_deg": peak,
+        "heading_fresh_pct": fresh_pct,
+        "balance_before": trim_before,
+        "balance_after": trim_after,
+        "veto": veto,
+        "summary": f"{outcome} · end {end_deg:+.1f}° · peak {peak:.1f}° · balance {trim_before} → {trim_after}",
+    }
+
+
 def _run_sampled_skill(robot, target_fn, status_fn, stop_fn, duration_s: float, step_name: str) -> dict:
     started = time.monotonic()
+    heading_start, _ = _heading(robot)
     reference = os.getenv("BENCH_REFERENCE_LABEL", "").strip().lower() if step_name == "follow" else ""
     samples = []
     worker = robot.owner.thread(target_fn, name=step_name)
@@ -167,6 +242,7 @@ def _run_sampled_skill(robot, target_fn, status_fn, stop_fn, duration_s: float, 
                         sample.update(ref_height=refs[0]["height"], ref_id=refs[0]["track_id"])
                 samples.append(sample)
                 last_key = key
+            _publish_live(robot, heading_start, st)
             _stop.wait(0.05)
     finally:
         stop_fn()
@@ -304,12 +380,7 @@ def run_procedure(robot, proc_id: str, target: str = "person") -> dict:
         "find_bench": [("Turn away & find target", lambda: _step_find(robot, target))],
         "lock_bench": [("Lock-on tracking (8 s)", lambda: _step_lock(robot, target, 8.0))],
         "follow_bench": [("Follow approach (6 s)", lambda: _step_follow(robot, target, 6.0))],
-        "full_suite": [
-            ("Calibrate min power", lambda: _step_power_gauge(robot)),
-            ("Turn away & find target", lambda: _step_find(robot, target)),
-            ("Lock-on tracking (6 s)", lambda: _step_lock(robot, target, 6.0)),
-            ("Follow approach (6 s)", lambda: _step_follow(robot, target, 6.0)),
-        ],
+        "straight_bench": [("Straight drive (3 s)", lambda: _step_straight(robot, 3.0))],
     }[proc["id"]]
 
     results = []
@@ -327,6 +398,8 @@ def run_procedure(robot, proc_id: str, target: str = "person") -> dict:
         results=[],
         summary="",
         error="",
+        started_at=round(started_at, 3),
+        live={},
     )
     print(f"[procedure] start id={proc['id']} target={target!r}", flush=True)
     try:
@@ -338,8 +411,6 @@ def run_procedure(robot, proc_id: str, target: str = "person") -> dict:
             results.append(res)
             _state.update(results=list(results))
             print(f"[procedure] {proc['id']} step {idx + 1}/{len(plan)} ({label}): {res.get('summary')}", flush=True)
-            if not res.get("ok") and proc["id"] == "full_suite" and idx == 0:
-                break
             if idx + 1 < len(plan) and not _stop.is_set():
                 _stop.wait(0.5)
 
@@ -394,3 +465,19 @@ def is_running() -> bool:
 
 def status() -> dict:
     return _state.snapshot()
+
+
+def history(limit: int = 12) -> list[dict]:
+    """Most recent logged runs, newest first."""
+    try:
+        with LOG_PATH.open() as f:
+            lines = deque(f, maxlen=limit)
+    except OSError:
+        return []
+    runs = []
+    for line in reversed(lines):
+        try:
+            runs.append(json.loads(line))
+        except ValueError:
+            continue
+    return runs

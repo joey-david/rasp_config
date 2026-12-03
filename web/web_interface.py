@@ -25,6 +25,7 @@ from skills.procedures import (
     list_procedures,
     run_procedure,
     status as procedure_status,
+    history as procedure_history,
     stop_procedure,
 )
 
@@ -280,7 +281,8 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/": return self.send_static("index.html", "text/html; charset=utf-8")
         if p.startswith("/static/"): return self.send_static(p.removeprefix("/static/"))
         if p == "/api/emotes": return self.send(200, {"emotes": emotes.names()})
-        if p == "/api/procedures": return self.send(200, {"procedures": list_procedures(), "status": procedure_status()})
+        if p == "/api/procedures":
+            return self.send(200, {"procedures": list_procedures(), "status": procedure_status(), "history": procedure_history()})
         if p == "/api/state":
             status = robot.status()
             status["skill_runner"] = {
