@@ -23,6 +23,7 @@ from skills import find as find_skill
 from skills import follow as follow_skill
 from skills.objects import ObjectSkills
 from skills.power_gauge import PowerGauge
+from skills.runtime import StraightHeading
 from skills.tuning import FORWARD_MAX, TURN_MAX
 
 TURNING_SPEED_BUILDUP = 2
@@ -75,6 +76,7 @@ class RobotAPI:
         self._last_motion_seq = -1
         self._last_trace_command = None
         self.key_turn_target = 0
+        self._key_heading = None  # StraightHeading while W alone is held
 
     @property
     def direction(self):
@@ -136,6 +138,7 @@ class RobotAPI:
         self._fresh_motion_seq(seq)
         self.control = {"mode": "idle", "keys": "", "source": source}
         self.key_turn_target = 0
+        self._end_key_heading()
         self._status_at = 0.0
         was_moving = bool(self.motion.left or self.motion.right)
         out = self.motion.stop(source=source)
@@ -144,6 +147,11 @@ class RobotAPI:
         if was_moving and source not in {"web", "http"}:
             print(f"[level1] stop source={source}", flush=True)
         return out
+
+    def _end_key_heading(self):
+        heading, self._key_heading = self._key_heading, None
+        if heading is not None:
+            heading.finish()
 
     def operator_stop(self, seq=None, source="stop"):
         with self.owner.lock:
@@ -221,6 +229,13 @@ class RobotAPI:
             curved = math.log1p(k * x) / math.log1p(k)
             turn = math.copysign(curved * 100, self.key_turn_target)
 
+        if y > 0 and not turn:
+            # Plain W holds the heading it started on, like skill forward moves,
+            # and keeps learning the wheel balance while held.
+            self._key_heading = self._key_heading or StraightHeading(self)
+            turn = self._key_heading.trim(self.odometry.status())
+        else:
+            self._end_key_heading()
         self._velocity(y * p, turn, "web")
         return self.drive_status()
 

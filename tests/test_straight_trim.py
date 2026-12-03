@@ -5,7 +5,9 @@ import cv2
 import numpy as np
 
 from perception.odometry.heading import HeadingTracker
-from skills.runtime import StraightHeading
+import time
+
+from skills.runtime import HeadingSteer, StraightHeading
 
 
 def scene(seed=4):
@@ -54,3 +56,36 @@ class StraightHeadingTests(unittest.TestCase):
         self.assertEqual(heading.trim(drifted, now=1.1), trim)  # same frame: no double learning
         heading.finish()
         self.assertEqual(robot.power_gauge.learned, heading.bias)
+
+
+class SteerRobot:
+    def __init__(self):
+        self.commands = []
+        self.movement = self
+        self.odometry = self
+
+    def status(self):
+        return {"heading_fresh": True, "heading": 0.0, "heading_rate": 0.0, "frame_at": time.time()}
+
+    def set_velocity(self, linear, angular, **_):
+        self.commands.append((linear, angular))
+        return {"ok": True}
+
+
+class HeadingSteerTests(unittest.TestCase):
+    def test_turns_toward_aim_and_pause_stops_commands(self):
+        robot = SteerRobot()
+        steer = HeadingSteer(robot, "test")
+        try:
+            steer.aim(math.radians(10), linear=48, floor=48, ceiling=58, limit=5)
+            linear, turn = robot.commands[0]
+            self.assertGreater(turn, 0)  # target to the right: speed up the left wheel
+            self.assertGreaterEqual(linear - turn, 48)  # slower wheel stays at the floor
+            time.sleep(0.1)
+            self.assertGreater(len(robot.commands), 1)  # worker keeps steering between aims
+            steer.pause()
+            sent = len(robot.commands)
+            time.sleep(0.1)
+            self.assertEqual(len(robot.commands), sent)
+        finally:
+            steer.close()

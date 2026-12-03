@@ -7,7 +7,7 @@ from perception.vision import DETECT_URL, box_center_x, detect_target, resolve_l
 from skills.runtime import (
     centering_turn,
     SkillStatus,
-    StraightHeading,
+    HeadingSteer,
     VisualTurnController,
     forward_bounds,
     timed_velocity,
@@ -43,13 +43,6 @@ def _linear(box_height, offset, min_linear=FORWARD_MIN, max_linear=FORWARD_MAX):
     return min_linear + distance * (max_linear - min_linear)
 
 
-def _end_straight(heading):
-    """Close a straight segment so its learned wheel balance is kept."""
-    if heading is not None:
-        heading.finish()
-    return None
-
-
 def follow(
     robot,
     target="person",
@@ -79,8 +72,8 @@ def follow(
         **resolve_meta,
     )
     loop, cx = 0, 0.5
-    heading = None
     steering = VisualTurnController(TURN_STOP_DEADBAND, alpha=0.72)
+    steer = HeadingSteer(robot, "follow")
     try:
         with robot.vision.exclusive():
             while not _stop.is_set() and (not cycles or loop < cycles):
@@ -100,7 +93,7 @@ def follow(
                     det = None
                     meta["error"] = "detection deadline exceeded"
                 if not det:
-                    heading = _end_straight(heading)
+                    steer.pause()
                     steering = VisualTurnController(TURN_STOP_DEADBAND, alpha=0.72)
                     robot.movement.stop(source="follow")
                     _state.update(
@@ -131,7 +124,7 @@ def follow(
                 )
                 yaw_trim = 0.0
                 if need_pivot:
-                    heading = _end_straight(heading)
+                    steer.pause()
                     linear = 0.0
                     turn = centering_turn(offset, min_turn, max_turn, TURN_STOP_DEADBAND) if turn_allowed else 0.0
                     if turn:
@@ -148,33 +141,30 @@ def follow(
                         robot.movement.stop(source="follow")
                         result = None
                 elif base_linear > 0.0:
-                    # Keep both wheels >= min_fwd while smoothly steering toward center.
                     max_fwd = min(robot.motion.power, max(max_fwd, min_fwd + 10))
                     span = (max_fwd - min_fwd) / 2
-                    turn = span * raw_offset / PIVOT_DEADBAND if abs(raw_offset) > TURN_DEADBAND else 0.0
-                    floor_gap = abs(turn)
-                    if abs(raw_offset) > TURN_DEADBAND:
-                        heading = _end_straight(heading)
+                    # Aim at the world heading the target was seen at. The
+                    # steering worker tracks it on scene points at camera rate
+                    # until the next detection, so box latency does not lag steering.
+                    aim = robot.odometry.aim_heading(meta.get("frame_id"), raw_offset)
+                    if aim is not None:
+                        result = steer.aim(aim, base_linear, min_fwd, max_fwd, span, observation=meta)
+                        linear, turn = steer.linear, steer.turn
+                        yaw_trim = turn
                     else:
-                        # Preserve the forward floor. At the gauge ceiling use
-                        # a little motor headroom for the faster wheel only.
-                        sample = robot.odometry.status()
-                        heading = heading or StraightHeading(robot)
-                        heading.limit = min(5., span)
-                        yaw_trim = heading.trim(sample)
-                        turn = yaw_trim
-                        # Hold the slower wheel above breakaway, as in timed_velocity.
-                        floor_gap = heading.limit
-                    linear = min(max_fwd - abs(turn), max(base_linear, min_fwd + floor_gap))
-                    result = robot.movement.set_velocity(linear, turn, source="follow", observation=meta)
+                        # No tracked heading for that frame: steer on the box alone.
+                        steer.pause()
+                        turn = span * raw_offset / PIVOT_DEADBAND if abs(raw_offset) > TURN_DEADBAND else 0.0
+                        linear = min(max_fwd - abs(turn), max(base_linear, min_fwd + abs(turn)))
+                        result = robot.movement.set_velocity(linear, turn, source="follow", observation=meta)
                 else:
-                    heading = _end_straight(heading)
+                    steer.pause()
                     linear = turn = 0.0
                     robot.movement.stop(source="follow")
                     result = None
                 veto = (result or {}).get("veto") or ""
                 if veto:
-                    heading = _end_straight(heading)
+                    steer.pause()
                     linear = turn = 0.0
                 _state.update(
                     phase="blocked" if veto else "follow" if linear else "turn" if turn else "hold",
@@ -198,8 +188,8 @@ def follow(
                     break
                 _stop.wait(max(0, period - (time.monotonic() - started)))
     finally:
+        steer.close()
         robot.movement.stop(source="follow")
-        _end_straight(heading)
         _state.update(running=False)
     final = status()
     return {"ok": bool(final.get("seen") and not final.get("veto") and not _stop.is_set()),

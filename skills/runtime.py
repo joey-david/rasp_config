@@ -1,5 +1,6 @@
 """Small runtime helpers shared by actuating skills."""
 
+import threading
 import time
 
 from skills.power_gauge import STRAIGHT_TRIM_LIMIT
@@ -133,6 +134,7 @@ class StraightHeading:
     # Per rad, per rad/s, per rad*s. Tuned on the rug: KP 30 / KD 4 swung
     # +-16 deg; 10 / 8 held a 3 s leg within +-6 deg.
     KP, KD, KI = 10.0, 8.0, 20.0
+    LEARN_BAND = 0.1  # rad; larger errors come from new aims, not wheel imbalance
 
     def __init__(self, robot, limit=6.0):
         self.gauge = getattr(robot, "power_gauge", None)
@@ -147,17 +149,75 @@ class StraightHeading:
         if not sample.get("heading_fresh") or not 0 <= now - frame_at <= 0.2:
             return _clip(self.bias, self.limit)
         if self.ref is None:
-            self.ref, self.last_frame = sample["heading"], frame_at
+            self.ref = sample["heading"]
         error = sample["heading"] - self.ref  # radians, + = drifted right
-        if frame_at != self.last_frame:
+        if self.last_frame is not None and frame_at != self.last_frame and abs(error) < self.LEARN_BAND:
             step = self.KI * error * (frame_at - self.last_frame)
             self.bias = _clip(self.bias - step, STRAIGHT_TRIM_LIMIT)
-            self.last_frame = frame_at
+        self.last_frame = frame_at
         return _clip(self.bias - self.KP * error - self.KD * sample.get("heading_rate", 0.0), self.limit)
 
     def finish(self):
         if self.gauge is not None and self.ref is not None:
             self.gauge.learn_straight_trim(self.bias)
+
+
+class HeadingSteer:
+    """Steer toward a world heading at camera rate between slower detections.
+
+    A skill calls ``aim`` once per detection with the heading its target was
+    seen at; a worker keeps steering on the tracked heading until the next
+    one. ``pause`` stops the worker's commands before the skill pivots or
+    stops. Commands carry the detection, so the motor layer vetoes them once
+    it expires and the worker then waits for a new aim.
+    """
+
+    def __init__(self, robot, source):
+        self.robot, self.source = robot, source
+        self.hold = StraightHeading(robot)
+        self.turn = self.linear = 0.0
+        self._plan = None  # (linear, floor, ceiling, observation)
+        self._lock = threading.Lock()
+        self._done = threading.Event()
+        spawn = getattr(getattr(robot, "owner", None), "thread", None)
+        if spawn is not None:
+            self._worker = spawn(self._run, name=f"{source}-steer")
+        else:
+            self._worker = threading.Thread(target=self._run, daemon=True)
+            self._worker.start()
+
+    def _command(self):
+        # Caller holds the lock. Keep the slower wheel above breakaway.
+        linear, floor, ceiling, observation = self._plan
+        turn = self.hold.trim(self.robot.odometry.status())
+        command = min(ceiling - abs(turn), max(linear, floor + self.hold.limit))
+        result = self.robot.movement.set_velocity(command, turn, source=self.source, observation=observation)
+        self.turn, self.linear = turn, command
+        if result and result.get("ok") is False:
+            self._plan = None
+        return result
+
+    def aim(self, heading, linear, floor, ceiling, limit, observation=None):
+        with self._lock:
+            self.hold.ref, self.hold.limit = heading, limit
+            self._plan = (linear, floor, ceiling, observation)
+            return self._command()
+
+    def pause(self):
+        with self._lock:
+            self._plan = None
+
+    def _run(self):
+        while not self._done.wait(1 / 30):
+            with self._lock:
+                if self._plan is not None:
+                    self._command()
+
+    def close(self):
+        self.pause()
+        self._done.set()
+        self._worker.join(timeout=1.0)
+        self.hold.finish()
 
 
 def timed_velocity(

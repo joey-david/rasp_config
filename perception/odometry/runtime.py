@@ -2,6 +2,7 @@
 
 import os
 import time
+from collections import deque
 
 try:
     import cv2
@@ -26,6 +27,7 @@ class RobotOdometry:
         self.angular = AngularSpeedEstimator(fx_px=fx_px)
         self.linear = LinearSpeedEstimator()
         self.heading = HeadingTracker(fx_px=fx_px)
+        self._headings = deque(maxlen=60)  # (frame_id, heading): ~2 s at 30 Hz
         self.min_score = min_score
         self.last = {"rad_s": 0.0, "fresh": False, "score": 0.0}
         self._frame_id = None
@@ -102,6 +104,8 @@ class RobotOdometry:
         angular = self.angular.update(gray, frame_at)
         linear = self.linear.update(gray, frame_at)
         tracked = self.heading.update(gray, frame_at) or {}
+        if tracked.get("fresh"):
+            self._headings.append((frame_id, self.heading.heading))
         # Heading in radians from tracked scene points; positive = turned right.
         heading = {
             "heading": self.heading.heading,
@@ -138,6 +142,13 @@ class RobotOdometry:
             "frame_at": frame_at,
         }
         return self.last
+
+    def aim_heading(self, frame_id, offset):
+        """World heading of a point at ``offset`` (fraction of width from center) in a past frame."""
+        for logged_id, heading in reversed(self._headings):
+            if logged_id == frame_id:
+                return heading + offset * DEFAULT_WIDTH / self.heading.fx_px
+        return None
 
     def status(self):
         sample = dict(self.last)
