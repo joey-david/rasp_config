@@ -22,7 +22,7 @@ GRAY_SIZE = (
     int(os.getenv("CAMERA_GRAY_WIDTH", "320")),
     int(os.getenv("CAMERA_GRAY_HEIGHT", "240")),
 )
-GRAY_HZ = float(os.getenv("CAMERA_GRAY_HZ", "15"))
+GRAY_HZ = float(os.getenv("CAMERA_GRAY_HZ", "30"))
 
 
 def clamp(v, lo, hi, default):
@@ -152,9 +152,12 @@ class Camera:
         if not (frame and cv2 and np):
             return None
         arr = np.frombuffer(frame, dtype=np.uint8)
-        img = cv2.imdecode(arr, cv2.IMREAD_GRAYSCALE)
+        # libjpeg decodes at half size for less work; 640x480 lands on 320x240.
+        img = cv2.imdecode(arr, cv2.IMREAD_REDUCED_GRAYSCALE_2)
         if img is None:
             return None
+        if img.shape[1::-1] == GRAY_SIZE:
+            return img
         return cv2.resize(img, GRAY_SIZE, interpolation=cv2.INTER_AREA)
 
     def _worker(self):
@@ -178,7 +181,8 @@ class Camera:
                     cropped = self.crop(frame)
                     now = time.time()
                     gray = None
-                    if now - self._gray_source_at >= 1 / max(1.0, GRAY_HZ):
+                    # 0.9 tolerates frame jitter so a 30 Hz stream keeps every frame.
+                    if now - self._gray_source_at >= 0.9 / max(1.0, GRAY_HZ):
                         gray = self.make_gray(cropped)
                     with self._cv:
                         self.frame, self.frame_at, self.frame_id, self.error = (

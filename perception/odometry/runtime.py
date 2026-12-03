@@ -10,6 +10,7 @@ except Exception:  # pragma: no cover - Pi runtime dependency
     cv2 = np = None
 
 from .angular import AngularSpeedEstimator
+from .heading import HeadingTracker
 from .linear import LinearSpeedEstimator
 
 DEFAULT_FX_PX = float(os.environ.get("ODOMETRY_FX_PX", "48.5"))
@@ -24,6 +25,7 @@ class RobotOdometry:
         self.robot = robot
         self.angular = AngularSpeedEstimator(fx_px=fx_px)
         self.linear = LinearSpeedEstimator()
+        self.heading = HeadingTracker(fx_px=fx_px)
         self.min_score = min_score
         self.last = {"rad_s": 0.0, "fresh": False, "score": 0.0}
         self._frame_id = None
@@ -85,6 +87,7 @@ class RobotOdometry:
         self.angular.prev_t = None
         self.linear.prev = None
         self.linear.prev_t = None
+        self.heading.restart()
         self._frame_id = None
         self.last = {"rad_s": 0.0, "fresh": False, "score": 0.0}
 
@@ -98,8 +101,17 @@ class RobotOdometry:
         self._frame_id = frame_id
         angular = self.angular.update(gray, frame_at)
         linear = self.linear.update(gray, frame_at)
+        tracked = self.heading.update(gray, frame_at) or {}
+        # Heading in radians from tracked scene points; positive = turned right.
+        heading = {
+            "heading": self.heading.heading,
+            "heading_rate": tracked.get("rate", 0.0),
+            "heading_points": tracked.get("points", 0),
+            "heading_fresh": bool(tracked.get("fresh")),
+        }
         if not angular or not linear:
             self.last = {
+                **heading,
                 "rad_s": 0.0,
                 "fresh": False,
                 "score": 0.0,
@@ -111,6 +123,7 @@ class RobotOdometry:
         linear_fresh = linear["score"] >= self.min_score
         rad_s = ANGULAR_SIGN * angular["rad_s"]
         self.last = {
+            **heading,
             "rad_s": rad_s,
             "visual_rad_s": angular["rad_s"],
             "fresh": angular_fresh,
@@ -129,5 +142,5 @@ class RobotOdometry:
     def status(self):
         sample = dict(self.last)
         if not 0 <= time.time() - sample.get("frame_at", 0) <= 0.5:
-            sample.update(fresh=False, linear_fresh=False)
+            sample.update(fresh=False, linear_fresh=False, heading_fresh=False)
         return sample

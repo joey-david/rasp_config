@@ -2,6 +2,7 @@
 
 import time
 
+from skills.power_gauge import STRAIGHT_TRIM_LIMIT
 from skills.tuning import FORWARD_MAX, FORWARD_MIN, TURN_MAX, TURN_MIN
 
 
@@ -115,6 +116,48 @@ def integer(value, default, lo=None, hi=None):
     return int(number(value, default, lo, hi))
 
 
+def _clip(value, limit):
+    return max(-limit, min(limit, value))
+
+
+class StraightHeading:
+    """Hold the heading a straight forward segment started with.
+
+    The odometry's ``heading`` comes from tracked scene points, so the error
+    is measured, not integrated from rates. ``bias`` is the learned wheel
+    balance: it starts from the power gauge's saved value, integrates the
+    heading error while driving, and goes back to the gauge in ``finish`` so
+    the next segment, however short, starts balanced.
+    """
+
+    KP, KD, KI = 30.0, 4.0, 20.0  # per rad, per rad/s, per rad*s
+
+    def __init__(self, robot, limit=6.0):
+        self.gauge = getattr(robot, "power_gauge", None)
+        self.bias = float(getattr(self.gauge, "straight_trim", 0.0) or 0.0)
+        self.limit = limit
+        self.ref = self.last_frame = None
+
+    def trim(self, sample, now=None):
+        """Angular command for this instant (+ speeds up the left wheel)."""
+        now = time.time() if now is None else now
+        frame_at = sample.get("frame_at", 0.0)
+        if not sample.get("heading_fresh") or not 0 <= now - frame_at <= 0.2:
+            return _clip(self.bias, self.limit)
+        if self.ref is None:
+            self.ref, self.last_frame = sample["heading"], frame_at
+        error = sample["heading"] - self.ref  # radians, + = drifted right
+        if frame_at != self.last_frame:
+            step = self.KI * error * (frame_at - self.last_frame)
+            self.bias = _clip(self.bias - step, STRAIGHT_TRIM_LIMIT)
+            self.last_frame = frame_at
+        return _clip(self.bias - self.KP * error - self.KD * sample.get("heading_rate", 0.0), self.limit)
+
+    def finish(self):
+        if self.gauge is not None and self.ref is not None:
+            self.gauge.learn_straight_trim(self.bias)
+
+
 def timed_velocity(
     robot,
     stop_event,
@@ -142,6 +185,10 @@ def timed_velocity(
     ):
         before_gray, _, before_id, _ = odometry.capture_gray()
 
+    # Forward travel starts from the learned wheel balance; a straight
+    # command also holds its starting heading, refreshed every camera frame.
+    heading = StraightHeading(robot) if linear > 0 and hasattr(robot, "odometry") else None
+    hold = heading is not None and not angular
     deadline = time.monotonic() + duration
     result = None
     vetoed = False
@@ -150,14 +197,22 @@ def timed_velocity(
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
-            result = robot.movement.set_velocity(linear, angular, source=source, observation=observation)
+            turn = angular
+            if heading is not None:
+                trim = heading.trim(robot.odometry.status()) if hold else _clip(heading.bias, heading.limit)
+                turn = angular + trim
+            # Raise the command so the slower wheel keeps the requested power.
+            result = robot.movement.set_velocity(linear + abs(turn - angular), turn,
+                                                 source=source, observation=observation)
             if result and result.get("ok") is False:
                 vetoed = True
                 break
-            if stop_event.wait(min(refresh_seconds, remaining)):
+            if stop_event.wait(min(refresh_seconds, remaining, 1 / 30 if hold else refresh_seconds)):
                 break
     finally:
         robot.movement.stop(source=source)
+        if hold:
+            heading.finish()
     if settle_seconds and not stop_event.is_set():
         stop_event.wait(settle_seconds)
 

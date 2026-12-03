@@ -1,21 +1,56 @@
+import math
 import unittest
 
-from skills.follow import StraightHeading
+import cv2
+import numpy as np
+
+from perception.odometry.heading import HeadingTracker
+from skills.runtime import StraightHeading
+
+
+def scene(seed=4):
+    noise = np.random.default_rng(seed).integers(0, 256, (120, 160)).astype(np.uint8)
+    return cv2.GaussianBlur(noise, (5, 5), 1.2)
+
+
+class HeadingTrackerTests(unittest.TestCase):
+    def test_yaw_survives_forward_zoom_and_a_moving_center(self):
+        image, fx = scene(), 48.5
+        for shift in (-4, 4):
+            tracker = HeadingTracker(fx_px=fx)
+            tracker.update(image, 0.0)
+            moved = np.roll(image, shift, axis=1)
+            # A person in the middle moving the other way must not count.
+            moved[:, 60:100] = np.roll(image[:, 60:100], -3 * shift, axis=1)
+            out = tracker.update(moved, 0.1)
+            self.assertTrue(out["fresh"])
+            # Scene drifting right means the robot turned left (negative).
+            self.assertAlmostEqual(out["heading"], -shift / fx, delta=0.3 / fx)
+        tracker = HeadingTracker(fx_px=fx)
+        tracker.update(image, 0.0)
+        zoom = cv2.warpAffine(image, cv2.getRotationMatrix2D((79.5, 59.5), 0, 1.06), (160, 120))
+        self.assertAlmostEqual(tracker.update(zoom, 0.1)["heading"], 0.0, delta=0.5 / fx)
+
+
+class Gauge:
+    straight_trim = 2.0
+    learned = None
+
+    def learn_straight_trim(self, trim):
+        self.learned = trim
 
 
 class StraightHeadingTests(unittest.TestCase):
-    def test_opposes_yaw_once_per_frame_and_only_while_fresh(self):
-        now = 100.0
-        for rate in (-0.3, 0.0, 0.3):
-            sample = dict(fresh=True, frame_at=now, dt=.1, rad_s=rate)
-            heading = StraightHeading()
-            self.assertEqual(heading.trim({}, 5, now - 1), 0.)
-            trim = heading.trim(sample, 5, now)
-            self.assertAlmostEqual(trim, max(-5, min(5, -10 * rate - 15 * rate * .1)))
-            error = heading.error
-            self.assertEqual(heading.trim(sample, 5, now), trim)
-            self.assertEqual(heading.error, error)
-            self.assertEqual(heading.trim(sample, 5, now + .3), 0)
-            self.assertEqual(heading.trim(dict(sample, fresh=False), 5, now), 0)
-            heading.reset()
-            self.assertEqual(heading.trim(sample, 5, now), 0)
+    def test_holds_start_heading_and_hands_back_learned_balance(self):
+        robot = type("Robot", (), {"power_gauge": Gauge()})()
+        heading = StraightHeading(robot, limit=6.0)
+        stale = dict(heading_fresh=True, heading=0.0, frame_at=0.0)
+        self.assertEqual(heading.trim(stale, now=1.0), 2.0)  # stale: feedforward only
+        self.assertEqual(heading.trim(dict(stale, frame_at=1.0), now=1.0), 2.0)
+        drifted = dict(heading_fresh=True, heading=math.radians(-5), heading_rate=-0.2, frame_at=1.1)
+        trim = heading.trim(drifted, now=1.1)
+        self.assertGreater(heading.bias, 2.0)  # drifting left raises the left wheel's share
+        self.assertAlmostEqual(trim, min(6.0, heading.bias + 30 * math.radians(5) + 4 * 0.2))
+        self.assertEqual(heading.trim(drifted, now=1.1), trim)  # same frame: no double learning
+        heading.finish()
+        self.assertEqual(robot.power_gauge.learned, heading.bias)

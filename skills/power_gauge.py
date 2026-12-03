@@ -20,6 +20,7 @@ DEFAULT_STATE_PATH = Path(
 MIN_ALLOWED_POWER = 15.0
 MAX_ALLOWED_POWER = 48.0
 HEADROOM = 10.0
+STRAIGHT_TRIM_LIMIT = 8.0
 
 DEFAULT_START_POWER = 15.0
 DEFAULT_STEP = 3.0
@@ -85,10 +86,13 @@ class PowerGauge:
         self._recovering = {"turn": False, "forward": False}
         self._bumps = {"turn": 0, "forward": 0}
         self._last_probe = None
+        # Angular command that keeps forward travel straight (+ = speed up left wheel).
+        self._straight_trim = 0.0
         self._source = "default"
         self._measured_at = None
         self._load()
         self._confirmed = dict(self._min_power)
+        self._saved_straight_trim = self._straight_trim
 
     def _load(self) -> None:
         try:
@@ -107,6 +111,7 @@ class PowerGauge:
                 bkey = f"breakaway_{axis}"
                 if data.get(bkey) is not None:
                     self._breakaway[axis] = _clamp(data[bkey], MIN_ALLOWED_POWER, self.max_power)
+            self._straight_trim = max(-STRAIGHT_TRIM_LIMIT, min(STRAIGHT_TRIM_LIMIT, float(data.get("straight_trim") or 0.0)))
             self._source = str(data.get("source") or "saved")
             self._measured_at = data.get("measured_at")
 
@@ -117,6 +122,7 @@ class PowerGauge:
                 "min_forward": self._confirmed["forward"],
                 "breakaway_turn": self._breakaway["turn"],
                 "breakaway_forward": self._breakaway["forward"],
+                "straight_trim": self._straight_trim,
                 "source": self._source,
                 "measured_at": self._measured_at,
                 "bumps": dict(self._bumps),
@@ -138,6 +144,22 @@ class PowerGauge:
     def min_forward(self) -> float:
         with self._lock:
             return self._min_power["forward"]
+
+    @property
+    def straight_trim(self) -> float:
+        with self._lock:
+            return self._straight_trim
+
+    def learn_straight_trim(self, trim: float) -> None:
+        """Remember the trim a straight segment ended with; save when it moved."""
+        trim = round(max(-STRAIGHT_TRIM_LIMIT, min(STRAIGHT_TRIM_LIMIT, float(trim))), 2)
+        with self._lock:
+            self._straight_trim = trim
+            changed = abs(trim - self._saved_straight_trim) >= 0.25
+            if changed:
+                self._saved_straight_trim = trim
+        if changed:
+            self._save()
 
     def _effective_cap(self, power_cap: float | None) -> float:
         if power_cap is None:
@@ -417,6 +439,7 @@ class PowerGauge:
                 "min_forward": self._min_power["forward"],
                 "breakaway_turn": self._breakaway["turn"],
                 "breakaway_forward": self._breakaway["forward"],
+                "straight_trim": self._straight_trim,
                 "stall_streak": dict(self._stall_streak),
                 "recovering": dict(self._recovering),
                 "bumps": dict(self._bumps),
