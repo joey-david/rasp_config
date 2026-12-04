@@ -2,6 +2,7 @@
 
 import time
 import os
+from pathlib import Path
 
 from autonomy import AutonomyController
 from hardware.ownership import MotionOwner, owned_write
@@ -25,6 +26,18 @@ from skills.power_gauge import PowerGauge
 from skills.runtime import StraightHeading, TurnRate
 from skills.tuning import FORWARD_MAX, TURN_MAX
 
+
+
+SURFACE_FILE = Path.home() / ".local" / "state" / "mischief-bot" / "motion_surface"
+
+
+def _saved_surface():
+    """Operating surface saved on the robot (e.g. "floor"); survives reboots, unlike
+    the runtime systemd drop-in. Anything unreadable means the safe default."""
+    try:
+        return SURFACE_FILE.read_text().strip() or "tabletop"
+    except OSError:
+        return "tabletop"
 
 
 class SkillMovement:
@@ -52,7 +65,7 @@ class SkillMovement:
 
 class RobotAPI:
     def __init__(self):
-        self.motion_surface = os.getenv("MOTION_SURFACE", "tabletop")
+        self.motion_surface = os.getenv("MOTION_SURFACE") or _saved_surface()
         self.owner = MotionOwner()
         self.camera = Camera()
         self.motion = Motion()
