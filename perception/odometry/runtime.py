@@ -30,6 +30,9 @@ class RobotOdometry:
         self.heading = HeadingTracker(fx_px=fx_px)
         self.looming = LoomingEstimator()
         self._headings = deque(maxlen=60)  # (frame_id, heading): ~2 s at 30 Hz
+        # Per-frame record for debugging drives (~15 s at 30 Hz), read via /api/trace.
+        self.trace = deque(maxlen=450)
+        self._notes = {}  # latest state the steering controllers reported
         self.min_score = min_score
         self.last = {"rad_s": 0.0, "fresh": False, "score": 0.0}
         self._frame_id = None
@@ -102,6 +105,7 @@ class RobotOdometry:
         previous = self.last.get("frame_at")
         if previous is None or not 0 < frame_at - previous <= 0.5:
             self.reset()
+        started = time.perf_counter()
         gray = cv2.resize(gray, (DEFAULT_WIDTH, DEFAULT_HEIGHT), interpolation=cv2.INTER_AREA)
         self._frame_id = frame_id
         angular = self.angular.update(gray, frame_at)
@@ -120,6 +124,12 @@ class RobotOdometry:
             "ttc": looming.get("ttc", self.looming.ttc()),
             "ttc_fresh": bool(looming.get("fresh")),
         }
+        self.trace.append({
+            "t": frame_at, "heading": round(self.heading.heading, 4),
+            "rate": round(heading["heading_rate"], 3), "points": heading["heading_points"],
+            "fresh": heading["heading_fresh"], "ttc": heading["ttc"], "ttc_fresh": heading["ttc_fresh"],
+            "ms": round(1000 * (time.perf_counter() - started), 1), **self._notes,
+        })
         if not angular or not linear:
             self.last = {
                 **heading,
@@ -149,6 +159,13 @@ class RobotOdometry:
             "frame_at": frame_at,
         }
         return self.last
+
+    def note(self, **state):
+        """Record controller state; it rides along on the following trace rows."""
+        self._notes = {"note_at": round(time.time(), 3), **state}
+
+    def trace_since(self, after):
+        return [row for row in list(self.trace) if row["t"] > after]
 
     def aim_heading(self, frame_id, offset):
         """World heading of a point at ``offset`` (fraction of width from center) in a past frame."""

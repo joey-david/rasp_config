@@ -73,6 +73,9 @@ class SteerRobot:
     def status(self):
         return {"heading_fresh": True, "heading": 0.0, "heading_rate": 0.0, "frame_at": time.time()}
 
+    def note(self, **_):
+        pass
+
     def set_velocity(self, linear, angular, **_):
         self.commands.append((linear, angular))
         return {"ok": True}

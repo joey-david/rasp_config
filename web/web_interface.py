@@ -302,6 +302,12 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/api/detections": return self.send(200, robot.perception.status())
         if p == "/api/autonomy": return self.send(200, robot.autonomy.status())
         if p == "/api/odometry": return self.send(200, robot.odometry.status())
+        if p == "/api/trace":
+            try:
+                after = float(parse_qs(urlparse(self.path).query).get("after", ["0"])[0])
+            except ValueError:
+                return self.send(400, {"error": "invalid trace cursor"})
+            return self.send(200, robot.odometry.trace_since(after))
         if p == "/frame/latest.jpg":
             frame, frame_at, frame_id = robot.camera.latest()
             headers = {"X-Captured-At": frame_at, "X-Frame-Id": frame_id}

@@ -152,6 +152,7 @@ class StraightHeading:
         # sets the wheel difference either way); only the balance differs.
         self.direction = "reverse" if reverse else "forward"
         self.gauge = getattr(robot, "power_gauge", None)
+        self.odometry = getattr(robot, "odometry", None)
         self.bias = float(self.gauge.straight_trim(self.direction)) if self.gauge is not None else 0.0
         self.limit = limit
         self.ref = self.last_frame = None
@@ -184,7 +185,11 @@ class StraightHeading:
             step = self.KI * error * (frame_at - self.last_frame)
             self.bias = _clip(self.bias - step, STRAIGHT_TRIM_LIMIT)
         self.last_frame = frame_at
-        return _clip(self.bias - self.KP * error - self.KD * sample.get("heading_rate", 0.0), self.limit)
+        turn = _clip(self.bias - self.KP * error - self.KD * sample.get("heading_rate", 0.0), self.limit)
+        if self.odometry is not None:
+            self.odometry.note(hold_ref=round(self.ref, 4), detour=round(self.detour, 3),
+                               blocked=self.blocked, bias=round(self.bias, 2), trim=round(turn, 2))
+        return turn
 
     def finish(self):
         if self.gauge is not None and self.ref is not None:
@@ -227,6 +232,9 @@ class TurnRate:
                 self.power += self.KI * error * (frame_at - self.last_frame)
             self.last_frame = frame_at
         self.power = max(self.floor - 8.0, min(100.0, self.power))
+        if hasattr(self.robot, "odometry"):
+            self.robot.odometry.note(turn_target=round(self.sign * self.target(now), 2),
+                                     turn_rate=round(self.sign * self.rate, 2), turn_power=round(self.sign * self.power, 1))
         return self.sign * self.power
 
 
