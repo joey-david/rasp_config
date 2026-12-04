@@ -11,31 +11,11 @@ _last_veto = ""
 _stop = threading.Event()
 _thread = None
 _last_edge_signature = None
-_moving_at = 0.0
-# The baseline must come from a robot at rest, not from the pauses between a
-# skill's pulses, or a slow approach toward an edge teaches it the edge.
-LEARN_IDLE_SECONDS = 1.0
 
 
-def _idle_for_learning(robot):
-    global _moving_at
-    now = time.monotonic()
-    if robot.motion.left or robot.motion.right:
-        _moving_at = now
-        return False
-    skill_active = getattr(robot, "skill_active", None)
-    try:
-        if skill_active and skill_active():
-            _moving_at = now
-            return False
-    except Exception:
-        return False
-    return now - _moving_at >= LEARN_IDLE_SECONDS
-
-
-def check(robot, learn=None):
+def check(robot):
     gray, captured = robot.camera.latest_gray()
-    return _edge.check(gray, captured, learn=_idle_for_learning(robot) if learn is None else bool(learn))
+    return _edge.check(gray, captured, linear=robot.motion.linear, angular=robot.motion.angular)
 
 
 def _monitor_dead():
@@ -90,11 +70,10 @@ def _monitor(robot):
         # One failed tick (e.g. a transient GPIO error while halting) must not
         # kill the monitor; the halt is retried on the next tick.
         try:
-            learn = _idle_for_learning(robot)
             # Publish the verdict and halt under the same lock as the final wheel write.
             with robot.owner.lock:
                 try:
-                    edge = check(robot, learn=learn and not (robot.motion.left or robot.motion.right))
+                    edge = check(robot)
                 except Exception:
                     _edge.reset()
                     if robot.motion.linear > 0:

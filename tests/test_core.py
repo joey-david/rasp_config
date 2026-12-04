@@ -3,6 +3,7 @@ import time
 import unittest
 from unittest.mock import patch
 
+import cv2
 import numpy as np
 
 from hardware.ownership import MotionOwner
@@ -39,60 +40,53 @@ class DetectionContractTests(unittest.TestCase):
         self.assertEqual([d["label"] for d in nms(detections)], ["car", "person"])
 
 
+def floor_frames(drop=0.0, edge_at=4.5, frames=24, step=0.07):
+    """Camera 1 unit above textured floor, driving forward; floor past edge_at sits drop lower."""
+    rng = np.random.default_rng(3)
+    noise = rng.integers(0, 256, (800, 1600)).astype(np.uint8)
+    texture = cv2.normalize(cv2.GaussianBlur(noise, (0, 0), 3), None, 0, 255, cv2.NORM_MINMAX)
+    focal, horizon = 200.0, 124.0
+    xs, ys = np.meshgrid(np.arange(320) - 159.5, np.arange(240, dtype=np.float64))
+    below = np.maximum(ys - horizon, 0.5)
+    for k in range(frames):
+        depth = focal / below  # where each ray meets the upper floor
+        beyond = depth + k * step > edge_at
+        depth = np.where(beyond, (1.0 + drop) * focal / below, depth)
+        world_z, world_x = depth + k * step, xs * depth / focal
+        image = cv2.remap(texture, (world_x * 40 + 800).astype(np.float32), (world_z * 40).astype(np.float32),
+                          cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
+        image[ys < horizon] = 128
+        yield image
+
+
 class EdgeDetectorTests(unittest.TestCase):
-    def test_repeated_poll_of_one_frame_does_not_warm_up(self):
-        safe = np.random.default_rng(2).integers(0, 255, (240, 320), dtype=np.uint8)
-        detector = EdgeDetector(warmup_frames=3)
-        frame_at = time.time()
-        for _ in range(8):
-            status = detector.check(safe, frame_at=frame_at, learn=True)
-        self.assertFalse(status["ready"])
-        self.assertEqual(status["samples"], 1)
+    def drive(self, detector, drop):
+        start = time.time()
+        for k, image in enumerate(floor_frames(drop=drop)):
+            at = start + k / 30
+            with patch("hardware.safety.danger.time.time", return_value=at + 0.01):
+                status = detector.check(image, at, linear=50)
+        return status, at
 
-    def test_texture_drop_is_confirmed_as_edge(self):
-        rng = np.random.default_rng(4)
-        safe = rng.integers(0, 255, (240, 320), dtype=np.uint8)
-        detector = EdgeDetector(warmup_frames=4, confirm_frames=2)
-        for _ in range(5):
-            status = detector.check(safe, time.time(), learn=True)
-        self.assertTrue(status["ready"])
+    def test_flat_floor_drives_and_a_drop_latches_until_backing_up(self):
+        status, _ = self.drive(EdgeDetector(), drop=0.0)
+        self.assertEqual(status["reason"], "ok")
         self.assertFalse(status["danger"])
 
-        edge = safe.copy()
-        edge[170:235, 58:262] = 127
-        detector.check(edge, time.time(), learn=False)
-        status = detector.check(edge, time.time(), learn=False)
+        detector = EdgeDetector(clear_frames=2)
+        status, at = self.drive(detector, drop=3.0)
         self.assertTrue(status["danger"])
-
-        samples = status["samples"]
-        for _ in range(3):
-            status = detector.check(safe, time.time(), learn=True)
-            self.assertTrue(status["danger"])
-            self.assertEqual(status["samples"], samples)
-        status = detector.check(safe, time.time(), learn=True)
-        self.assertFalse(status["danger"])
+        image = next(floor_frames())
+        with patch("hardware.safety.danger.time.time", return_value=at + 1):
+            self.assertTrue(detector.check(image, at + 0.9)["danger"])  # stopping does not clear it
+            detector.check(image, at + 0.95, linear=-30)
+            self.assertFalse(detector.check(image, at + 0.98, linear=-30)["danger"])
 
     def test_stale_camera_fails_closed(self):
         detector = EdgeDetector(stale_seconds=0.1)
         status = detector.check(np.zeros((240, 320), np.uint8), time.time() - 1)
         self.assertTrue(status["danger"])
         self.assertEqual(status["reason"], "stale camera")
-
-    def test_dark_object_above_textured_table_is_not_false_edge(self):
-        rng = np.random.default_rng(11)
-        table = rng.integers(120, 175, (240, 320), dtype=np.uint8)
-        detector = EdgeDetector(warmup_frames=4, confirm_frames=2)
-        for _ in range(5):
-            status = detector.check(table, time.time(), learn=True)
-        self.assertTrue(status["ready"])
-        self.assertFalse(status["danger"])
-
-        # High-contrast object above y=0.80 with intact wood-grain table below it.
-        scene = table.copy()
-        scene[120:192, 40:280] = rng.integers(0, 255, (72, 240), dtype=np.uint8)
-        for _ in range(3):
-            status = detector.check(scene, time.time(), learn=False)
-        self.assertFalse(status["danger"])
 
 
 class SafetyMonitorTests(unittest.TestCase):
@@ -106,7 +100,7 @@ class SafetyMonitorTests(unittest.TestCase):
 
     @staticmethod
     def _robot(camera):
-        motion = type("Motion", (), {"left": 0, "right": 0, "linear": 0, "stop": lambda self: None})()
+        motion = type("Motion", (), {"left": 0, "right": 0, "linear": 0, "angular": 0, "stop": lambda self: None})()
         return type("Robot", (), {"motion": motion, "motion_surface": "floor", "owner": MotionOwner(), "camera": camera, "control": {}})()
 
     def test_monitor_survives_a_failing_tick(self):
@@ -181,19 +175,6 @@ class SafetyMonitorTests(unittest.TestCase):
         for linear, angular in [(0, 35), (-35, 0), (35, 10)]:
             self.assertFalse(safety.command_allowed(robot, linear, angular))
         self.assertTrue(safety.command_allowed(robot, 0, 0))
-
-    def test_baseline_not_learned_while_a_skill_is_active(self):
-        from hardware.safety import safety
-
-        robot = self._robot(type("Camera", (), {"gray": None, "gray_at": None})())
-        robot.skill_active = lambda: True
-        safety._moving_at = 0.0
-        self.assertFalse(safety._idle_for_learning(robot))
-        robot.skill_active = lambda: False
-        self.assertFalse(safety._idle_for_learning(robot))
-        safety._moving_at -= safety.LEARN_IDLE_SECONDS
-        self.assertTrue(safety._idle_for_learning(robot))
-
 
 class SightingTests(unittest.TestCase):
     def test_identity_survives_short_gap_but_ends_at_ambiguous_crossing(self):

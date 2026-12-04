@@ -1,6 +1,20 @@
-"""Procedural table-edge detection from the Pi camera's grayscale stream."""
+"""Drop-off detection from how the floor ahead moves while driving forward.
 
-import statistics
+Driving forward, a floor point spreads away from the image's vertical
+center line at a rate of speed / depth, and floor depth shrinks steadily
+toward the bottom of the image. So, row band by row band, the spread rate
+follows a fixed profile relative to the nearest band. Past a drop the
+camera sees lower floor, farther away than flat floor at those rows: its
+band spreads much slower than the profile. Rug edges, tile shine and
+furniture bases move like floor (or faster, when they stand up), so they
+do not trigger.
+
+The check needs motion: at rest it has nothing to measure and allows
+driving, and a detected drop stays latched until the robot backs up or
+turns away. A robot placed facing a drop sees all bands scaled down
+together, which this relative check cannot tell from slow driving.
+"""
+
 import threading
 import time
 from collections import deque
@@ -11,96 +25,81 @@ try:
 except Exception:  # pragma: no cover - reported as unavailable at runtime
     cv2 = np = None
 
+WIDTH, HEIGHT = 160, 120
+LK = dict(winSize=(11, 11), maxLevel=2)
+# Row bands (fractions of height, top to bottom); the last is the reference.
+BANDS = ((0.65, 0.75), (0.75, 0.85), (0.85, 1.0))
+# Spread rate of each band over the nearest band's on flat floor, measured
+# on rug drives (0.40 / 0.80 / 1.15 per s at about 60 % power).
+FLOOR_PROFILE = (0.36, 0.70)
+DROP_FRACTION = 0.3  # recorded floor never fell below 0.41; past a drop of 2.5x the camera height it is ~0.3
+MIN_NEAR_RATE = 0.5  # per s; below this the robot is not moving enough to judge
+SMOOTH_FRAMES = 5  # per-frame rates are noisy (floor points move 1-2 px a frame)
+
+
+def band_rates(before, after, dt):
+    """Spread rate (1/s) of each row band, or None where it has too few points."""
+    h, w = before.shape
+    mask = np.zeros_like(before)
+    mask[int(h * BANDS[0][0]):] = 255
+    p0 = cv2.goodFeaturesToTrack(before, 200, 0.005, 4, mask=mask, blockSize=5)
+    if p0 is None:
+        return [None] * len(BANDS)
+    p1, ok, _ = cv2.calcOpticalFlowPyrLK(before, after, p0, None, **LK)
+    ok = ok.ravel() == 1
+    p0, p1 = p0.reshape(-1, 2)[ok], p1.reshape(-1, 2)[ok]
+    rates = []
+    for lo, hi in BANDS:
+        rows = (p0[:, 1] >= lo * h) & (p0[:, 1] < hi * h)
+        if rows.sum() < 6:
+            rates.append(None)
+            continue
+        # Horizontal flow = turn shift + rate * offset from center; the
+        # second fit drops outliers such as a person walking past.
+        offset = p0[rows, 0] - (w - 1) / 2
+        flow = p1[rows, 0] - p0[rows, 0]
+        design = np.c_[np.ones(len(offset)), offset]
+        coef = np.linalg.lstsq(design, flow, rcond=None)[0]
+        residual = np.abs(flow - design @ coef)
+        keep = residual <= 2.5 * np.median(residual) + 1e-6
+        coef = np.linalg.lstsq(design[keep], flow[keep], rcond=None)[0]
+        rates.append(float(coef[1]) / dt)
+    return rates
+
+
+def _median(values):
+    values = [v for v in values if v is not None]
+    return float(np.median(values)) if len(values) * 2 > SMOOTH_FRAMES else None
+
 
 class EdgeDetector:
-    """Conservative support-surface detector with a stationary-only baseline.
-
-    The detector combines a near/far texture drop with a horizontal boundary
-    cue. Its baseline is learned only while stopped, so an edge cannot slowly
-    become the new definition of safe ground while the robot advances.
-    """
-
-    def __init__(
-        self,
-        enabled=True,
-        warmup_frames=8,
-        confirm_frames=2,
-        clear_frames=4,
-        stale_seconds=0.5,
-        drop_threshold=0.42,
-    ):
+    def __init__(self, enabled=True, confirm_frames=2, clear_frames=3, stale_seconds=0.5):
         self.enabled = bool(enabled)
-        self.warmup_frames = int(warmup_frames)
         self.confirm_frames = int(confirm_frames)
         self.clear_frames = int(clear_frames)
         self.stale_seconds = float(stale_seconds)
-        self.drop_threshold = float(drop_threshold)
-        self._safe_ratios = deque(maxlen=90)
-        self._safe_near = deque(maxlen=90)
-        self._danger_count = 0
-        self._clear_count = 0
-        self._latched = False
-        self._last_frame_at = None
         self._lock = threading.Lock()
-        self.last = self._result(False, "initializing", ready=False)
+        self.reset()
 
-    @staticmethod
-    def _texture(region):
-        region = region.astype(np.float32)
-        gx = cv2.Sobel(region, cv2.CV_32F, 1, 0, ksize=3)
-        gy = cv2.Sobel(region, cv2.CV_32F, 0, 1, ksize=3)
-        return float(np.mean(np.abs(gx)) + np.mean(np.abs(gy)))
-
-    def _features(self, gray):
-        h, w = gray.shape[:2]
-        # Use the center strip that lies in the robot's forward path.
-        x1, x2 = int(w * 0.18), int(w * 0.82)
-        y1, y2 = int(h * 0.48), int(h * 0.98)
-        support = cv2.GaussianBlur(gray[y1:y2, x1:x2], (5, 5), 0)
-        sh = support.shape[0]
-        far = support[int(sh * 0.08) : int(sh * 0.42)]
-        near = support[int(sh * 0.62) : int(sh * 0.98)]
-        far_texture = self._texture(far)
-        near_texture = self._texture(near)
-        ratio = near_texture / max(far_texture, 1.0)
-
-        vertical = np.mean(
-            np.abs(cv2.Sobel(support.astype(np.float32), cv2.CV_32F, 0, 1, ksize=3)),
-            axis=1,
-        )
-        lo, hi = int(sh * 0.18), int(sh * 0.84)
-        peak = lo + int(np.argmax(vertical[lo:hi]))
-        background = float(np.median(vertical[lo:hi])) + 1.0
-        line_strength = float(vertical[peak] / background)
-        band = max(3, sh // 18)
-        above = support[max(0, peak - 2 * band) : max(1, peak - band)]
-        below = support[min(sh - 1, peak + band) : min(sh, peak + 2 * band)]
-        boundary_drop = self._texture(below) / max(self._texture(above), 1.0)
-        return {
-            "ratio": ratio,
-            "far_texture": far_texture,
-            "near_texture": near_texture,
-            "line_strength": line_strength,
-            "line_y": (y1 + peak) / h,
-            "boundary_drop": boundary_drop,
-        }
-
-    @staticmethod
-    def _result(danger, reason, ready=False, **metrics):
-        return {
-            "enabled": True,
-            "ready": bool(ready),
-            "danger": bool(danger),
-            "reason": reason,
-            "checked_at": time.time(),
-            **metrics,
-        }
-
-    def check(self, gray, frame_at=None, learn=False):
+    def reset(self):
         with self._lock:
-            return self._evaluate(gray, frame_at, learn)
+            self._prev = self._prev_at = None
+            self._recent = deque(maxlen=SMOOTH_FRAMES)
+            self._danger_count = self._clear_count = 0
+            self._latched = False
+            self.last = self._result(False, "reset", ready=False)
 
-    def _evaluate(self, gray, frame_at, learn):
+    @staticmethod
+    def _result(danger, reason, ready=True, **metrics):
+        return {"enabled": True, "ready": bool(ready), "danger": bool(danger), "reason": reason,
+                "checked_at": time.time(), **metrics}
+
+    def check(self, gray, frame_at=None, linear=0.0, angular=0.0):
+        """Judge one camera frame given the motion command it was taken under."""
+        with self._lock:
+            return self._evaluate(gray, frame_at, linear, angular)
+
+    def _evaluate(self, gray, frame_at, linear, angular):
         if not self.enabled:
             self.last = {"enabled": False, "ready": False, "danger": False, "reason": "disabled"}
             return self.last
@@ -111,90 +110,55 @@ class EdgeDetector:
         if gray is None or age is None or not 0 <= age <= self.stale_seconds:
             self.last = self._result(True, "stale camera", frame_age=None if age is None else round(age, 3))
             return self.last
-
-        # The monitor runs faster than grayscale production. One camera frame
-        # must never count as several warmup or danger confirmations.
-        if self._last_frame_at is not None and frame_at <= self._last_frame_at:
-            return self.last
-        self._last_frame_at = frame_at
-
-        try:
-            features = self._features(gray)
-        except Exception as exc:
-            self.last = self._result(True, f"compute error: {exc}")
+        # The monitor polls faster than the camera: judge each frame once.
+        if self._prev_at is not None and frame_at <= self._prev_at:
             return self.last
 
-        ready = len(self._safe_ratios) >= self.warmup_frames
-        baseline = statistics.median(self._safe_ratios) if ready else None
-        near_baseline = statistics.median(self._safe_near) if ready and self._safe_near else None
-        near_drop = bool(
-            near_baseline is not None and features["near_texture"] < near_baseline * 0.65
-        )
-        ratio_drop = bool(
-            ready and near_drop and features["ratio"] < baseline * self.drop_threshold
-        )
-        boundary = bool(
-            features["line_strength"] >= 3.2
-            and features["line_y"] >= 0.58
-            and features["boundary_drop"] < 0.58
-        )
-        low_support = features["near_texture"] < 5.0
-        candidate = ratio_drop or (boundary and low_support)
-        was_latched = self._latched
+        small = cv2.resize(gray, (WIDTH, HEIGHT), interpolation=cv2.INTER_AREA)
+        prev, prev_at = self._prev, self._prev_at
+        self._prev, self._prev_at = small, frame_at
+        rates = [None] * len(BANDS)
+        if linear > 0 and prev is not None and 0 < frame_at - prev_at <= 0.2:
+            try:
+                rates = band_rates(prev, small, frame_at - prev_at)
+            except Exception as exc:
+                self.last = self._result(True, f"compute error: {exc}")
+                return self.last
 
+        if rates[-1] is None:
+            self._recent.clear()  # stopped or lost the floor: start over
+        else:
+            self._recent.append(rates)
+        if len(self._recent) == SMOOTH_FRAMES:
+            rates = [_median([r[k] for r in self._recent]) for k in range(len(BANDS))]
+        else:
+            rates = [None] * len(BANDS)
+        near = rates[-1]
+        judged = near is not None and near >= MIN_NEAR_RATE
+        candidate = judged and any(
+            rate is not None and rate < DROP_FRACTION * share * near
+            for rate, share in zip(rates, FLOOR_PROFILE)
+        )
         if candidate:
             self._danger_count = min(self.confirm_frames, self._danger_count + 1)
-            self._clear_count = 0
-        else:
-            self._danger_count = max(0, self._danger_count - 1)
-
-        if self._danger_count >= self.confirm_frames:
+        elif judged:
+            self._danger_count = 0
+        if candidate and self._danger_count >= self.confirm_frames:
             self._latched = True
-        if self._latched and not candidate:
+            self._clear_count = 0
+        # A latched drop clears only after backing up or pivoting away, never
+        # by stopping: at rest there is nothing to see.
+        if self._latched and (linear < 0 or (linear == 0 and angular)):
             self._clear_count += 1
             if self._clear_count >= self.clear_frames:
                 self._latched = False
-                self._clear_count = 0
-        if (
-            not candidate
-            and learn
-            and not self._latched
-            and not was_latched
-            and self._danger_count == 0
-            and features["far_texture"] >= 4.0
-            and features["near_texture"] >= 4.0
-        ):
-            self._safe_ratios.append(features["ratio"])
-            self._safe_near.append(features["near_texture"])
-            ready = len(self._safe_ratios) >= self.warmup_frames
-            baseline = statistics.median(self._safe_ratios) if ready else None
+                self._danger_count = 0
 
-        danger = self._latched
-        reason = "edge ahead" if danger else "candidate" if candidate else "ok" if ready else "calibrating"
+        reason = "drop ahead" if self._latched else "candidate" if candidate else "ok" if judged else "ok (not moving)"
         self.last = self._result(
-            danger,
-            reason,
-            ready=ready,
-            frame_age=None if age is None else round(age, 3),
-            ratio=round(features["ratio"], 3),
-            baseline=None if baseline is None else round(baseline, 3),
-            line_strength=round(features["line_strength"], 2),
-            line_y=round(features["line_y"], 3),
-            boundary_drop=round(features["boundary_drop"], 3),
-            danger_count=self._danger_count,
-            clear_count=self._clear_count,
-            latched=self._latched,
-            samples=len(self._safe_ratios),
-            frame_at=frame_at,
+            self._latched, reason,
+            frame_age=round(age, 3), frame_at=frame_at, latched=self._latched,
+            rates=[None if r is None else round(r, 3) for r in rates],
+            danger_count=self._danger_count, clear_count=self._clear_count,
         )
         return self.last
-
-    def reset(self):
-        with self._lock:
-            self._safe_ratios.clear()
-            self._safe_near.clear()
-            self._danger_count = 0
-            self._clear_count = 0
-            self._latched = False
-            self._last_frame_at = None
-            self.last = self._result(False, "reset", ready=False)
