@@ -38,6 +38,10 @@ REACQUIRE_MISSES = 3
 # drift out of frame; 2x with the full span whipped the robot around.
 FOLLOW_GAIN = 1.4
 STEER_SHARE = 0.75  # share of the forward span usable as wheel difference
+# Search turns in short steps and holds still long enough for a sharp frame
+# to reach the detector; one long sweep blurred the target out of view.
+SCAN_PULSE_S, SCAN_LOOK_S = 0.12, 0.35
+SEARCH_PAUSE_S = 2.0     # wait between full sweeps, then sweep again
 EDGE_OFFSET = 0.3        # last seen this far from center: it left through that edge
 MIN_EXIT_RATE = 0.15     # rad/s of target bearing change that shows which way it went
 MAX_PREDICT = 0.6        # rad the pursuit aim may lead the last sighting by
@@ -151,6 +155,8 @@ def follow(
     last_seen = None  # {"heading", "at", "offset", "height"} in the tracker's world frame
     sightings = deque(maxlen=12)  # (time, world heading) of recent sightings
     exit_side = None  # (side, reason, bearing rate) once the target is lost
+    sweep_from = None  # heading the current search sweep started at
+    paused_at = None   # when the last sweep ended
     misses = 0
     try:
         # Inside the try: a stop racing this start cancels the worker, and
@@ -166,7 +172,8 @@ def follow(
                     if locked is None and last_seen:
                         # Prefer the candidate nearest where the target should appear now.
                         cx = _predicted_cx(robot, last_seen, cx)
-                    det, meta = detect_target(robot, label, cx, detect_timeout, track_id=locked)
+                    det, meta = detect_target(robot, label, cx, detect_timeout, track_id=locked,
+                                              accept_sole=not stop_on_loss)
                 except Exception as e:
                     det, meta = None, {"error": str(e)}
                 meta = {"error": "", **(meta or {})}
@@ -186,11 +193,17 @@ def follow(
                                 and last_seen["height"] < TARGET_HEIGHT)
                     if last_seen and exit_side is None:
                         exit_side = _exit(last_seen, sightings)
-                    # Scan toward the side the target left from, measured on tracked heading.
+                        sweep_from, paused_at = last_seen["heading"], None
+                    # Scan toward the side the target left from, measured on tracked heading;
+                    # after a full sweep, pause, then sweep again from there.
                     side = exit_side[0] if exit_side else 1
                     heading_now = robot.odometry.status().get("heading") if last_seen else None
-                    swept = (math.degrees(side * (heading_now - last_seen["heading"]))
-                             if last_seen and heading_now is not None else None)
+                    swept = (math.degrees(side * (heading_now - sweep_from))
+                             if sweep_from is not None and heading_now is not None else None)
+                    if swept is not None and swept >= scan_deg:
+                        paused_at = paused_at or time.monotonic()
+                        if time.monotonic() - paused_at >= SEARCH_PAUSE_S:
+                            sweep_from, paused_at, swept = heading_now, None, 0.0
                     scanning = not pursuing and not stop_on_loss and swept is not None and swept < scan_deg
                     if pursuing:
                         # Head where the target should be by now: its last bearing,
@@ -203,7 +216,8 @@ def follow(
                     elif scanning:
                         steer.pause()
                         min_turn, _ = turn_bounds(robot, TURN_MIN, TURN_MAX)
-                        timed_velocity(robot, _stop, 0.0, side * min_turn, 0.15, "follow", settle_seconds=0.05)
+                        timed_velocity(robot, _stop, 0.0, side * min_turn, SCAN_PULSE_S, "follow",
+                                       settle_seconds=SCAN_LOOK_S)
                     else:
                         steer.pause()
                         robot.movement.stop(source="follow")
@@ -230,7 +244,7 @@ def follow(
                 if misses and det.get("track_id", track_id) != track_id:
                     meta["reacquired"] = True
                 misses = 0
-                exit_side = None
+                exit_side = sweep_from = paused_at = None
                 track_id = det.get("track_id", track_id)
                 cx = box_center_x(det["box"])
                 raw_offset = cx - 0.5
@@ -259,7 +273,8 @@ def follow(
                             _stop,
                             0.0,
                             turn,
-                            turn_pulse_seconds(raw_offset),
+                            # Short pulses: at breakaway power a long one whips past the target.
+                            turn_pulse_seconds(raw_offset, max_s=0.15),
                             "follow",
                             settle_seconds=0.05, observation=meta,
                         )

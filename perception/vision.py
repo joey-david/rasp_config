@@ -117,11 +117,15 @@ def detect_all(robot, timeout=0.8):
     return detections, meta
 
 
-def detect_target(robot, target_label, last_cx=0.5, timeout=0.45, track_id=None):
+def detect_target(robot, target_label, last_cx=0.5, timeout=0.45, track_id=None, accept_sole=False):
+    """Pick the target; with ``accept_sole``, a lone clear candidate passes even
+    under a new track id (fast turns make the detector renumber people)."""
     detections, meta = detect_all(robot, timeout)
     detections = [d for d in detections if d["label"] == target_label]
-    candidates = [d for d in detections if not d.get("ambiguous") and
-                  (track_id is None or d.get("track_id") == str(track_id))]
+    clear = [d for d in detections if not d.get("ambiguous")]
+    candidates = [d for d in clear if track_id is None or d.get("track_id") == str(track_id)]
+    if not candidates and accept_sole and len(clear) == 1:
+        candidates = clear
     if detections and not candidates:
         meta = {**meta, "error": "target identity uncertain"}
     return select_target(candidates, target_label, last_cx), meta

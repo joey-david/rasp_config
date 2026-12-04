@@ -258,3 +258,14 @@ class FollowExitTests(unittest.TestCase):
         self.assertEqual(_exit({"offset": 0.4, "at": 1.0}, moving_left)[:2], (1, "edge"))
         self.assertEqual(_exit({"offset": 0.1, "at": 1.0}, moving_left)[:2], (-1, "motion"))
         self.assertEqual(_exit({"offset": -0.05, "at": 1.0}, [(1.0, 0.0)])[:2], (-1, "offset"))
+
+
+class SoleCandidateTests(unittest.TestCase):
+    def test_lone_person_passes_under_a_new_track_id_only_when_allowed(self):
+        from perception import vision
+        person = {"label": "person", "score": 0.9, "box": [0.4, 0.2, 0.6, 0.8], "track_id": "9"}
+        with patch.object(vision, "detect_all", return_value=([person], {})):
+            self.assertIsNone(vision.detect_target(None, "person", track_id="3")[0])
+            self.assertEqual(vision.detect_target(None, "person", track_id="3", accept_sole=True)[0]["track_id"], "9")
+        with patch.object(vision, "detect_all", return_value=([person, {**person, "track_id": "4"}], {})):
+            self.assertIsNone(vision.detect_target(None, "person", track_id="3", accept_sole=True)[0])
