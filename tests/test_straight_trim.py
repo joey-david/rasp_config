@@ -127,7 +127,8 @@ class ObstacleTests(unittest.TestCase):
         zoom = cv2.warpAffine(image, cv2.getRotationMatrix2D((79.5, 59.5), 0, 1.05), (160, 120))
         self.assertEqual(still.update(image, 0.1)["ttc"], [10.0] * 3)
         # 5 % growth in 0.1 s is about 2 s to contact.
-        self.assertTrue(all(1.0 < t < 3.5 for t in closing.update(zoom, 0.1)["ttc"]))
+        ttc = closing.update(zoom, 0.1)["ttc"]
+        self.assertTrue(all(type(t) is float and 1.0 < t < 3.5 for t in ttc))
 
     def test_detours_toward_the_open_side_then_returns_and_flags_walls(self):
         heading = StraightHeading(type("Robot", (), {})())

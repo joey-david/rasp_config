@@ -83,4 +83,5 @@ class LoomingEstimator:
     def ttc(self):
         if self.inverse is None:
             return [FAR_S] * 3
-        return [round(min(FAR_S, 1 / v), 2) if v > 1 / FAR_S else FAR_S for v in self.inverse]
+        # Plain floats: these go out as JSON.
+        return [round(min(FAR_S, 1 / float(v)), 2) if v > 1 / FAR_S else FAR_S for v in self.inverse]
