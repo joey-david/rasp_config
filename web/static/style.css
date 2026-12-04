@@ -212,15 +212,13 @@ body.testing .shade{background:linear-gradient(180deg,rgba(0,0,0,.5) 0%,transpar
 /* Bottom: marks in the corners, where a hand lands without looking; run in the middle. */
 .tm-bottom{position:absolute;left:48px;right:48px;bottom:46px;display:grid;grid-template-columns:1fr auto 1fr;align-items:end;gap:16px}
 .tm-mark{height:auto;min-height:92px;width:clamp(150px,22vw,250px);padding:16px 18px;border-radius:20px;display:flex;align-items:flex-end;justify-content:space-between;gap:10px;background:var(--tm-glass);backdrop-filter:blur(16px);border:1px solid var(--tm-line);text-align:left}
-.tm-mark.bump{justify-self:start;border-left:5px solid var(--tm-bump)}
-.tm-mark.lost{justify-self:end;border-right:5px solid var(--tm-lost);flex-direction:row-reverse;text-align:right}
-.tm-mark-label{font:600 26px/1 var(--tm-num)}
-.tm-mark.bump .tm-mark-label{color:var(--tm-bump)}
-.tm-mark.lost .tm-mark-label{color:var(--tm-lost)}
+/* Each mark is tinted all over in its own colour. */
+.tm-mark.bump{--c:var(--tm-bump);justify-self:start}
+.tm-mark.lost{--c:var(--tm-lost);justify-self:end;flex-direction:row-reverse;text-align:right}
+.tm-mark.bump,.tm-mark.lost{background:color-mix(in srgb,var(--c) 16%,rgba(8,11,16,.6));border-color:color-mix(in srgb,var(--c) 45%,transparent)}
+.tm-mark-label{font:600 26px/1 var(--tm-num);color:var(--c)}
 .tm-mark kbd{font:600 12px var(--mono);padding:3px 7px;border-radius:6px;border:1px solid var(--tm-line);color:var(--tm-dim)}
-.tm-mark:hover:not(:disabled){background:rgba(20,24,32,.7)}
-.tm-mark.bump:hover:not(:disabled){border-color:var(--tm-line);border-left-color:var(--tm-bump)}
-.tm-mark.lost:hover:not(:disabled){border-color:var(--tm-line);border-right-color:var(--tm-lost)}
+.tm-mark:hover:not(:disabled){background:color-mix(in srgb,var(--c) 28%,rgba(8,11,16,.6));border-color:var(--c)}
 .tm-mark.flash.bump{animation:tm-flash-bump .5s ease-out}
 .tm-mark.flash.lost{animation:tm-flash-lost .5s ease-out}
 @keyframes tm-flash-bump{from{background:var(--tm-bump)}}
