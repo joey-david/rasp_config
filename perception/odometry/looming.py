@@ -20,6 +20,12 @@ SECTORS = ((0.0, 0.35), (0.35, 0.65), (0.65, 1.0))
 FAR_S = 10.0  # reported when nothing in a sector looms
 
 
+def quantile(values, q):
+    """Nearest-rank quantile; np.percentile costs ~0.8 ms a call on the Pi."""
+    k = min(len(values) - 1, int(q * len(values)))
+    return float(np.partition(values, k)[k])
+
+
 class LoomingEstimator:
     def __init__(self, rows=(0.1, 0.65), smoothing=0.4):
         # Rows above the floor: ground points near the robot always loom.
@@ -51,7 +57,7 @@ class LoomingEstimator:
             design = np.c_[np.ones(len(offset)), offset[:, axis]]
             coef = np.linalg.lstsq(design, flow[:, axis], rcond=None)[0]
             residual = flow[:, axis] - design @ coef
-            keep = np.abs(residual) <= 2.5 * np.median(np.abs(residual)) + 1e-6
+            keep = np.abs(residual) <= 2.5 * quantile(np.abs(residual), 0.5) + 1e-6
             coef = np.linalg.lstsq(design[keep], flow[keep, axis], rcond=None)[0]
             flow[:, axis] -= coef[0]
         spread = (offset ** 2).sum(1)
@@ -62,7 +68,7 @@ class LoomingEstimator:
         for lo, hi in SECTORS:
             values = inverse[(x >= lo) & (x < hi)]
             # 70th percentile: an obstacle needs only part of a sector.
-            out.append(float(np.percentile(values, 70)) if len(values) >= 4 else 0.0)
+            out.append(quantile(values, 0.7) if len(values) >= 4 else 0.0)
         return np.array(out)
 
     def update(self, gray, t):

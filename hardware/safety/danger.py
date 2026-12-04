@@ -37,6 +37,12 @@ MIN_NEAR_RATE = 0.5  # per s; below this the robot is not moving enough to judge
 SMOOTH_FRAMES = 5  # per-frame rates are noisy (floor points move 1-2 px a frame)
 
 
+def quantile(values, q):
+    """Nearest-rank quantile; np.percentile costs ~0.8 ms a call on the Pi."""
+    k = min(len(values) - 1, int(q * len(values)))
+    return float(np.partition(values, k)[k])
+
+
 def band_rates(before, after, dt):
     """Spread rate (1/s) of each row band, or None where it has too few points."""
     h, w = before.shape
@@ -61,7 +67,7 @@ def band_rates(before, after, dt):
         design = np.c_[np.ones(len(offset)), offset]
         coef = np.linalg.lstsq(design, flow, rcond=None)[0]
         residual = np.abs(flow - design @ coef)
-        keep = residual <= 2.5 * np.median(residual) + 1e-6
+        keep = residual <= 2.5 * quantile(residual, 0.5) + 1e-6
         coef = np.linalg.lstsq(design[keep], flow[keep], rcond=None)[0]
         rates.append(float(coef[1]) / dt)
     return rates
@@ -69,7 +75,7 @@ def band_rates(before, after, dt):
 
 def _median(values):
     values = [v for v in values if v is not None]
-    return float(np.median(values)) if len(values) * 2 > SMOOTH_FRAMES else None
+    return quantile(np.array(values), 0.5) if len(values) * 2 > SMOOTH_FRAMES else None
 
 
 class EdgeDetector:

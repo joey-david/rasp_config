@@ -75,6 +75,8 @@ class Camera:
         self._cv = threading.Condition()
         self._stop = threading.Event()
         self._thread = None
+        self._gray_thread = None
+        self._gray_id = 0  # frame id of the gray image waiting for on_gray
 
     def start(self):
         with self._cv:
@@ -83,6 +85,8 @@ class Camera:
             self._stop.clear()
             self._thread = threading.Thread(target=self._worker, daemon=True, name="camera")
             self._thread.start()
+            self._gray_thread = threading.Thread(target=self._gray_worker, daemon=True, name="camera-gray")
+            self._gray_thread.start()
 
     def stop(self):
         with self._cv:
@@ -90,8 +94,9 @@ class Camera:
             if self._proc and self._proc.poll() is None:
                 self._proc.terminate()
             self._cv.notify_all()
-        if self._thread:
-            self._thread.join(timeout=2)
+        for thread in (self._thread, self._gray_thread):
+            if thread:
+                thread.join(timeout=2)
 
     def apply_settings(self, **kw):
         with self._cv:
@@ -160,6 +165,24 @@ class Camera:
             return img
         return cv2.resize(img, GRAY_SIZE, interpolation=cv2.INTER_AREA)
 
+    def _gray_worker(self):
+        # on_gray (odometry) runs here, never in the reader: a slow frame
+        # there would back up the camera pipe and delay every later frame,
+        # including the cockpit's, while stamping them as fresh. Here a slow
+        # frame only means the next one handed over is the newest.
+        done = 0
+        while not self._stop.is_set():
+            with self._cv:
+                self._cv.wait_for(lambda: self._stop.is_set() or self._gray_id != done, timeout=1)
+                if self._stop.is_set() or self._gray_id == done:
+                    continue
+                gray, gray_at, done = self.gray, self.gray_at, self._gray_id
+            if self.on_gray is not None:
+                try:
+                    self.on_gray(gray, gray_at, done)
+                except cv2.error as exc:
+                    print(f"[odometry] frame {done}: {exc}", flush=True)
+
     def _worker(self):
         while not self._stop.is_set():
             with self._cv:
@@ -195,13 +218,8 @@ class Camera:
                             self.gray = gray
                             self.gray_at = now
                             self._gray_source_at = now
-                        published_id = self.frame_id
+                            self._gray_id = self.frame_id
                         self._cv.notify_all()
-                    if gray is not None and self.on_gray is not None:
-                        try:
-                            self.on_gray(gray, now, published_id)
-                        except cv2.error as exc:
-                            print(f"[odometry] frame {published_id}: {exc}", flush=True)
             except Exception as e:
                 with self._cv:
                     self.error = str(e)
