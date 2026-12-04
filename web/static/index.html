@@ -111,63 +111,51 @@
   </section>
 </aside>
 
-<aside id="procPanel" class="drawer proc-panel" aria-label="Tests">
-  <div class="drawer-head">
-    <h2>Tests</h2>
-    <button class="close-btn" onclick="toggleDrawer('procPanel')" aria-label="Close tests">✕</button>
-  </div>
+<!-- Test mode: an overlay on the live camera. Tests, their options and
+     readouts come from /api/procedures, so a new test needs no changes here. -->
+<div id="testMode" class="tm" hidden aria-label="Test mode">
+  <div class="tm-frame" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
 
-  <div id="procList" class="proc-list" role="listbox" aria-label="Test procedure"></div>
+  <header class="tm-top">
+    <nav id="tmTests" class="tm-tests" aria-label="Tests"></nav>
+    <button class="tm-exit" onclick="setTestMode(false)" title="Leave test mode (Esc)">Done</button>
+  </header>
 
-  <section class="proc-detail">
-    <p id="procSetup" class="proc-setup"></p>
-    <details class="proc-steps-wrap">
-      <summary>Steps</summary>
-      <ol id="procSteps" class="proc-steps"></ol>
-    </details>
-    <div id="procOptions" class="proc-options"></div>
-    <div class="proc-run">
-      <span class="chip" title="Target comes from the field in the bottom bar"><span class="target-icon">◎</span><span id="procTarget">person</span></span>
-      <button id="procRunBtn" class="run-btn" data-action="procedure" onclick="toggleProcedure()">Run</button>
-    </div>
+  <section id="tmBrief" class="tm-brief">
+    <p id="tmSetup" class="tm-setup"></p>
+    <div id="tmOptions" class="tm-options"></div>
   </section>
 
-  <section id="procLive" class="proc-section hide" aria-live="polite">
-    <div class="section-head">
-      <span id="procLiveTitle" class="section-title">Running</span>
-      <span id="procClock" class="clock mono">0.0 s</span>
+  <aside id="tmReadouts" class="tm-readouts" aria-live="polite">
+    <div class="tm-readouts-head">
+      <span id="tmReadoutsTitle"></span>
+      <button id="tmCopy" class="tm-quiet" onclick="copyProcResult()" title="Copy the full result as JSON" hidden>Copy</button>
     </div>
-    <div class="progress" aria-hidden="true"><span id="procProgress"></span></div>
-    <div id="procLiveGrid" class="tiles"></div>
-  </section>
+    <div id="tmReadoutGrid" class="tm-grid"></div>
+    <p id="tmNote" class="tm-note"></p>
+  </aside>
 
-  <section class="proc-section" aria-label="Mark a moment">
-    <div class="section-head">
-      <span class="section-title">Mark a moment</span>
-      <span id="markNote" class="muted"></span>
-    </div>
-    <div class="mark-row">
-      <button class="mini" onclick="markMoment('bump')" title="Save the last 15 s: it bumped into something">Bumped</button>
-      <button class="mini" onclick="markMoment('lost')" title="Save the last 15 s: it lost you when it should not have">Lost me</button>
-    </div>
-  </section>
+  <footer class="tm-bottom">
+    <button class="tm-mark bump" onclick="markMoment('bump')" title="Save the last 15 s for review">
+      <span class="tm-mark-label">Bumped</span><kbd>B</kbd>
+    </button>
 
-  <section id="procResultCard" class="proc-section hide">
-    <div class="section-head">
-      <span id="procResultTitle" class="section-title">Result</span>
-      <button id="procCopyBtn" class="mini" onclick="copyProcResult()" title="Copy the full result as JSON">Copy</button>
+    <div class="tm-center">
+      <button id="tmRun" class="tm-run" onclick="toggleProcedure()">
+        <span class="tm-rec" aria-hidden="true"></span><span id="tmRunLabel">Run</span>
+      </button>
+      <div class="tm-meter" aria-hidden="true"><span id="tmProgress"></span></div>
+      <button class="tm-quiet" onclick="toggleRuns()">Past runs</button>
     </div>
-    <div id="procResult" class="proc-result"></div>
-  </section>
 
-  <section class="proc-section">
-    <div class="section-head">
-      <span class="section-title">Recent</span>
-      <button class="mini" onclick="loadProcedures()">Refresh</button>
-    </div>
-    <ol id="procHistory" class="proc-history"><li class="muted">No runs yet.</li></ol>
-  </section>
-</aside>
+    <button class="tm-mark lost" onclick="markMoment('lost')" title="Save the last 15 s for review">
+      <span class="tm-mark-label">Lost me</span><kbd>L</kbd>
+    </button>
+  </footer>
+
+  <ol id="tmRuns" class="tm-runs" hidden></ol>
+  <div id="tmToast" class="tm-toast" role="status" aria-live="polite"></div>
+</div>
 
 <div id="err" class="err hide" role="status" aria-live="polite"></div>
 
@@ -194,7 +182,7 @@
 
   <div class="divider" aria-hidden="true"></div>
 
-  <button id="procToggleBtn" class="ghost" onclick="toggleDrawer('procPanel')">Tests</button>
+  <button id="procToggleBtn" class="ghost" onclick="setTestMode(true)" title="Test mode (T)">Tests</button>
   <button id="menuToggleBtn" class="ghost" data-action="settings" aria-label="Camera settings" onclick="toggleDrawer('drawer')">Menu</button>
 </main>
 

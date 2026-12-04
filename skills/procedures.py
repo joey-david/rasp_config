@@ -27,6 +27,10 @@ PROCEDURES = [
     {
         "id": "power_gauge",
         "title": "Power Gauge",
+        "live": [["wheels", "Wheels"]],
+        "report": [["breakaway_turn", "Breakaway", "%"], ["min_turn", "Turn floor", "%"], ["trials", "Trials"],
+                   ["elapsed_s", "Time", " s"]],
+        "plan": lambda robot, target, opts: [("Calibrate min power", lambda: _step_power_gauge(robot))],
         "setup": "Place the robot on flat floor with ~20 cm spin clearance and stay still.",
         "steps": [
             "Ramp in-place turn duty from 15%. Require continued rotation after gear play is taken up.",
@@ -36,6 +40,9 @@ PROCEDURES = [
     {
         "id": "find_bench",
         "title": "Find",
+        "live": [["phase", "Phase"], ["raw_offset", "Offset"], ["wheels", "Wheels"]],
+        "report": [["elapsed_s", "Time", " s"], ["cycles", "Scans"], ["offset", "Offset"], ["centered", "Centered"]],
+        "plan": lambda robot, target, opts: [("Turn away & find target", lambda: _step_find(robot, target))],
         "setup": "Sit 1–3 m from the robot, in its view, and stay still.",
         "steps": [
             "Turn the robot ~120° away from you in place.",
@@ -46,6 +53,12 @@ PROCEDURES = [
     {
         "id": "lock_bench",
         "title": "Lock-On",
+        "live": [["phase", "Phase"], ["raw_offset", "Offset"], ["turn", "Turn", "%"], ["veto", "Veto"]],
+        "report": [["seen_pct", "Seen", "%"], ["mean_abs_offset", "Mean offset"], ["final_offset", "Final offset"],
+                   ["centered_s", "Centered", " s"], ["reversals", "Reversals"],
+                   ["max_visibility_gap_s", "Longest gap", " s"]],
+        "plan": lambda robot, target, opts: [
+            (f"Lock-on ({opts['seconds']:g} s)", lambda: _step_lock(robot, target, opts["seconds"]))],
         "options": [{"name": "seconds", "label": "Duration", "unit": "s", "default": 8, "min": 2, "max": 60}],
         "setup": "Sit facing the robot. After 2 s, lean left, pause 2 s, then lean right.",
         "steps": [
@@ -56,6 +69,14 @@ PROCEDURES = [
     {
         "id": "follow_bench",
         "title": "Follow",
+        "live": [["phase", "Phase"], ["raw_offset", "Offset"], ["height", "Box height"], ["lost_s", "Lost for", " s"],
+                 ["exit_side", "Left via"], ["veto", "Veto"]],
+        "report": [["seen_pct", "Seen", "%"], ["mean_abs_offset", "Mean offset"],
+                   ["max_visibility_gap_s", "Longest gap", " s"], ["reversals", "Reversals"],
+                   ["height_start", "Box start"], ["height_end", "Box end"]],
+        "plan": lambda robot, target, opts: [
+            (f"Follow ({opts['seconds']:g} s)", lambda: _step_follow(
+                robot, target, opts["seconds"], opts["speed"], opts["pursue"], opts["scan"]))],
         "options": [
             {"name": "seconds", "label": "Duration", "unit": "s", "default": 6, "min": 2, "max": 120},
             {"name": "speed", "label": "Speed", "unit": "%", "default": 58, "min": 40, "max": 70},
@@ -73,6 +94,12 @@ PROCEDURES = [
     {
         "id": "straight_bench",
         "title": "Straight Drive",
+        "live": [["heading_deg", "Drift", "°"], ["wheels", "Wheels"], ["tracking", "Tracking"]],
+        "report": [["end_heading_deg", "End drift", "°"], ["peak_heading_deg", "Peak drift", "°"],
+                   ["heading_fresh_pct", "Tracked", "%"], ["balance_before", "Balance in"],
+                   ["balance_after", "Balance out"]],
+        "plan": lambda robot, target, opts: [
+            (f"Straight drive ({opts['seconds']:g} s)", lambda: _step_straight(robot, opts["seconds"], opts["speed"]))],
         "options": [
             {"name": "seconds", "label": "Duration", "unit": "s", "default": 3, "min": 1, "max": 10},
             {"name": "speed", "label": "Speed", "unit": "%", "default": 54, "min": 40, "max": 70},
@@ -103,7 +130,8 @@ def _options(proc: dict, given: dict | None) -> dict:
 
 
 def list_procedures() -> list[dict]:
-    return [dict(p) for p in PROCEDURES]
+    """Procedure descriptions for the cockpit (everything but the run plan)."""
+    return [{k: v for k, v in p.items() if k != "plan"} for p in PROCEDURES]
 
 
 def _append_log(record: dict) -> None:
@@ -128,12 +156,12 @@ def _publish_live(robot, heading_start, fields=None) -> None:
     drift = math.degrees(heading - heading_start) if heading is not None and heading_start is not None else None
     live = {
         "heading_deg": round(drift, 1) if drift is not None else None,
-        "heading_fresh": fresh,
-        "left": motion.get("left"),
-        "right": motion.get("right"),
+        "tracking": "yes" if fresh else "lost",
+        "wheels": f"{motion.get('left', 0):.0f} / {motion.get('right', 0):.0f}" if motion else None,
     }
-    for key in ("phase", "seen", "offset", "raw_offset", "turn", "linear", "yaw_trim", "veto", "height",
-                "lost_s", "last_seen_deg"):
+    # Pass on whatever this procedure declared as live readouts.
+    proc = _BY_ID.get(_state.snapshot().get("id"), {})
+    for key, *_ in proc.get("live", []):
         if fields and fields.get(key) is not None:
             live[key] = fields[key]
     _state.update(live=live)
@@ -402,15 +430,7 @@ def run_procedure(robot, proc_id: str, target: str = "person", options: dict | N
     target = str(target or "person").strip() or "person"
     started_at = time.time()
     opts = _options(proc, options)
-    seconds = opts.get("seconds", 0.0)  # procedures without a duration ignore it
-    plan = {
-        "power_gauge": [("Calibrate min power", lambda: _step_power_gauge(robot))],
-        "find_bench": [("Turn away & find target", lambda: _step_find(robot, target))],
-        "lock_bench": [(f"Lock-on ({seconds:g} s)", lambda: _step_lock(robot, target, seconds))],
-        "follow_bench": [(f"Follow ({seconds:g} s)",
-                          lambda: _step_follow(robot, target, seconds, opts["speed"], opts["pursue"], opts["scan"]))],
-        "straight_bench": [(f"Straight drive ({seconds:g} s)", lambda: _step_straight(robot, seconds, opts["speed"]))],
-    }[proc["id"]]
+    plan = proc["plan"](robot, target, opts)
 
     results = []
     pg_before = robot.power_gauge.status() if hasattr(robot, "power_gauge") else {}
