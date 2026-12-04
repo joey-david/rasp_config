@@ -207,10 +207,11 @@ class TurnRate:
     one key press to the next.
     """
 
-    KI = 60.0          # power % per (rad/s error * s) once turning
-    RAMP = 80.0        # power % per s while waiting for the pivot to break away
-    DETECT_S = 0.1     # camera lag: the ramp overshoots breakaway by about this much
-    MIN_POWER = 10.0
+    KI = 40.0          # power % per (rad/s error * s) once turning
+    RAMP = 50.0        # power % per s while waiting for the pivot to break away
+    DETECT_S = 0.15    # camera lag: the ramp overshoots breakaway by about this much
+    CRUISE_SHARE = 0.65  # first guess at cruise power, as a share of breakaway
+    MIN_POWER = 20.0   # on the rug a pivot at 10-15 % stalls
 
     def __init__(self, robot, sign, moving, memory):
         self.robot, self.sign, self.moving, self.memory = robot, sign, moving, memory
@@ -235,7 +236,7 @@ class TurnRate:
                 return
             self.rolling = True
             self.memory["breakaway"] = self.power - self.RAMP * self.DETECT_S
-            self.power = min(self.power, self.memory.get("cruise", self.power))
+            self.power = self.memory.get("cruise", self.CRUISE_SHARE * self.memory["breakaway"])
         elif not self.moving and self.rate < 0.2 * target:
             self.rolling = False  # stalled: find breakaway again
             return

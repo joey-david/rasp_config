@@ -46,11 +46,19 @@ def quantile(values, q):
 def band_rates(before, after, dt):
     """Spread rate (1/s) of each row band, or None where it has too few points."""
     h, w = before.shape
-    mask = np.zeros_like(before)
-    mask[int(h * BANDS[0][0]):] = 255
-    p0 = cv2.goodFeaturesToTrack(before, 200, 0.005, 4, mask=mask, blockSize=5)
-    if p0 is None:
+    # Find corners band by band: the quality bar is relative to the
+    # strongest corner, and one bright tile edge would otherwise leave a
+    # dark rug with none.
+    found = []
+    for lo, hi in BANDS:
+        mask = np.zeros_like(before)
+        mask[int(h * lo):int(h * hi)] = 255
+        corners = cv2.goodFeaturesToTrack(before, 70, 0.01, 4, mask=mask, blockSize=5)
+        if corners is not None:
+            found.append(corners)
+    if not found:
         return [None] * len(BANDS)
+    p0 = np.concatenate(found)
     p1, ok, _ = cv2.calcOpticalFlowPyrLK(before, after, p0, None, **LK)
     ok = ok.ravel() == 1
     p0, p1 = p0.reshape(-1, 2)[ok], p1.reshape(-1, 2)[ok]
