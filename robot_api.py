@@ -75,7 +75,7 @@ class RobotAPI:
         self._last_trace_command = None
         self._key_heading = None  # StraightHeading while W or S alone is held
         self._key_turn = None     # TurnRate while A or D is held
-        self._turn_power = {}     # power the last turn of each kind ended with
+        self._turn_power = {}     # breakaway and cruise power per kind of turn
 
     @property
     def direction(self):
@@ -201,9 +201,8 @@ class RobotAPI:
             self._end_key_heading()
             kind = (x, bool(y))
             if self._key_turn is None or (self._key_turn.sign, self._key_turn.moving) != kind:
-                self._key_turn = TurnRate(self, x, bool(y), self._turn_power.get(kind))
+                self._key_turn = TurnRate(self, x, bool(y), self._turn_power.setdefault(kind, {}))
             turn = self._key_turn.command(sample)
-            self._turn_power[kind] = self._key_turn.power
         else:
             self._key_turn = None
             turn = 0.0

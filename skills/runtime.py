@@ -199,19 +199,27 @@ class StraightHeading:
 class TurnRate:
     """Hold a turn rate measured on tracked points, for held A/D keys.
 
-    The target rate starts low and rises smoothly while the key is held.
-    Power starts from what the last turn of this kind needed (or the turn
-    floor) and integrates the rate error, so the robot moves at once and
-    the rate, not the power, ramps.
+    The target rate starts low and rises smoothly while the key is held. A
+    pivot first ramps power quickly from just under the last breakaway
+    point; once it turns, power drops to what the last turn of this kind
+    ended at, since keeping a turn going takes far less than starting it,
+    and then follows the rate error. ``memory`` carries both powers from
+    one key press to the next.
     """
 
-    KI = 25.0  # power % per (rad/s error * s)
+    KI = 60.0          # power % per (rad/s error * s) once turning
+    RAMP = 80.0        # power % per s while waiting for the pivot to break away
+    DETECT_S = 0.1     # camera lag: the ramp overshoots breakaway by about this much
+    MIN_POWER = 10.0
 
-    def __init__(self, robot, sign, moving, start_power):
-        self.robot, self.sign, self.moving = robot, sign, moving
-        # A pivot must clear breakaway; a turn while driving adds to forward power.
-        self.floor = 0.0 if moving else float(turn_bounds(robot)[0])
-        self.power = float(start_power if start_power is not None else self.floor)
+    def __init__(self, robot, sign, moving, memory):
+        self.robot, self.sign, self.moving, self.memory = robot, sign, moving, memory
+        # Turning while driving adds to forward power, which already rolls.
+        self.rolling = moving
+        if moving:
+            self.power = memory.get("cruise", 0.0)
+        else:
+            self.power = memory.get("breakaway", float(turn_bounds(robot)[0])) - 4.0
         self.started = time.monotonic()
         self.last_frame = None
         self.rate = 0.0
@@ -219,6 +227,20 @@ class TurnRate:
     def target(self, now):
         start, top = (0.3, 0.9) if self.moving else (0.45, 1.6)  # rad/s; 1.6 is ~90 deg/s
         return start + (top - start) * min(1.0, (now - self.started) / 1.0)
+
+    def _step(self, target, dt):
+        if not self.rolling:
+            if self.rate < 0.5 * target:
+                self.power += self.RAMP * dt
+                return
+            self.rolling = True
+            self.memory["breakaway"] = self.power - self.RAMP * self.DETECT_S
+            self.power = min(self.power, self.memory.get("cruise", self.power))
+        elif not self.moving and self.rate < 0.2 * target:
+            self.rolling = False  # stalled: find breakaway again
+            return
+        self.power += self.KI * (target - self.rate) * dt
+        self.memory["cruise"] = self.power
 
     def command(self, sample, now=None):
         now = time.monotonic() if now is None else now
@@ -228,10 +250,9 @@ class TurnRate:
             measured = self.sign * float(sample.get("heading_rate") or 0.0)
             self.rate += 0.5 * (measured - self.rate)  # light smoothing of per-frame rates
             if self.last_frame is not None:
-                error = self.target(now) - self.rate
-                self.power += self.KI * error * (frame_at - self.last_frame)
+                self._step(self.target(now), frame_at - self.last_frame)
             self.last_frame = frame_at
-        self.power = max(self.floor - 8.0, min(100.0, self.power))
+        self.power = max(0.0 if self.moving else self.MIN_POWER, min(100.0, self.power))
         if hasattr(self.robot, "odometry"):
             self.robot.odometry.note(turn_target=round(self.sign * self.target(now), 2),
                                      turn_rate=round(self.sign * self.rate, 2), turn_power=round(self.sign * self.power, 1))

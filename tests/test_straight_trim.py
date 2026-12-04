@@ -101,21 +101,22 @@ class HeadingSteerTests(unittest.TestCase):
 
 
 class TurnRateTests(unittest.TestCase):
-    def test_starts_at_floor_and_adapts_power_to_measured_rate(self):
-        robot = type("Robot", (), {})()
-        turn = TurnRate(robot, sign=-1, moving=False, start_power=None)
-        self.assertEqual(turn.command({}), -TURN_MIN)  # no tracking yet: floor, in the key's direction
+    def test_ramps_to_breakaway_then_drops_to_cruise_power(self):
+        memory = {}
+        turn = TurnRate(type("Robot", (), {})(), sign=-1, moving=False, memory=memory)
+        self.assertEqual(turn.command({}), -(TURN_MIN - 4))  # no tracking yet: just under the floor
 
         def feed(rate, frames=10):
             base = time.time() - 0.15  # recent frames, 10 ms apart
             for i in range(frames):
-                at = base + i / 100
-                turn.command({"heading_fresh": True, "heading_rate": rate, "frame_at": at}, now=turn.started + 0.1)
+                turn.command({"heading_fresh": True, "heading_rate": rate, "frame_at": base + i / 100}, now=turn.started + 0.1)
             return turn.power
 
         stalled = feed(0.0)
-        self.assertGreater(stalled, TURN_MIN)  # not turning: push harder
-        self.assertLess(feed(-3.0), stalled)  # turning left far too fast: back off
+        self.assertGreater(stalled, TURN_MIN - 4)  # not turning yet: ramp up
+        self.assertLess(feed(-3.0), stalled)  # broke away and spinning too fast: back off
+        self.assertIn("breakaway", memory)
+        self.assertLess(memory["cruise"], memory["breakaway"] + turn.RAMP * turn.DETECT_S)
 
 
 class ObstacleTests(unittest.TestCase):
