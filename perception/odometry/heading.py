@@ -20,10 +20,12 @@ LK = dict(winSize=(11, 11), maxLevel=2,
 
 
 class HeadingTracker:
-    def __init__(self, fx_px, max_points=120, min_points=25, roi=(0.0, 0.62)):
+    # Below min_points a new keyframe is taken; fresh_points agreeing on the
+    # turn are enough to trust it (fast pivots in dim light blur most away).
+    def __init__(self, fx_px, max_points=120, min_points=25, fresh_points=10, roi=(0.0, 0.62)):
         # fx_px: pixels per radian of bearing at this image width.
         self.fx_px = float(fx_px)
-        self.max_points, self.min_points, self.roi = max_points, min_points, roi
+        self.max_points, self.min_points, self.fresh_points, self.roi = max_points, min_points, fresh_points, roi
         self.reset()
 
     def reset(self):
@@ -73,10 +75,11 @@ class HeadingTracker:
             nxt, ok, _ = cv2.calcOpticalFlowPyrLK(self.prev, gray, self.pts.reshape(-1, 1, 2), None, **LK)
             ok = ok.reshape(-1).astype(bool)
             self.pts, self.key_pts = nxt.reshape(-1, 2)[ok], self.key_pts[ok]
-        if len(self.pts) >= self.min_points:
+        if len(self.pts) >= self.fresh_points:
             yaw, inliers = self._yaw_since_key()
-            self.heading = self.base + yaw
-        fresh = inliers >= self.min_points
+            if inliers >= self.fresh_points:
+                self.heading = self.base + yaw
+        fresh = inliers >= self.fresh_points
         if len(self.pts) < self.min_points or inliers < self.min_points:
             self._keyframe(gray)
         self.prev, self.last_t = gray, t
