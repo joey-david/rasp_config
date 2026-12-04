@@ -187,7 +187,7 @@ class StraightHeading:
         self.last_frame = frame_at
         turn = _clip(self.bias - self.KP * error - self.KD * sample.get("heading_rate", 0.0), self.limit)
         if self.odometry is not None:
-            self.odometry.note(hold_ref=round(self.ref, 4), detour=round(self.detour, 3),
+            self.odometry.note("hold", ref=round(self.ref, 4), detour=round(self.detour, 3),
                                blocked=self.blocked, bias=round(self.bias, 2), trim=round(turn, 2))
         return turn
 
@@ -234,8 +234,8 @@ class TurnRate:
             self.last_frame = frame_at
         self.power = max(self.floor - 8.0, min(100.0, self.power))
         if hasattr(self.robot, "odometry"):
-            self.robot.odometry.note(turn_target=round(self.sign * self.target(now), 2),
-                                     turn_rate=round(self.sign * self.rate, 2), turn_power=round(self.sign * self.power, 1))
+            self.robot.odometry.note("turn", target=round(self.sign * self.target(now), 2),
+                                     rate=round(self.sign * self.rate, 2), power=round(self.sign * self.power, 1))
         return self.sign * self.power
 
 
@@ -279,9 +279,11 @@ class HeadingSteer:
             self._plan = None
         return result
 
-    def aim(self, heading, linear, floor, ceiling, limit, observation=None, avoid=True):
+    def aim(self, heading, linear, floor, ceiling, limit, observation=None, avoid=True, gain=1.0):
+        """``gain`` scales the heading hold's correction (1 = tuned for straight driving)."""
         with self._lock:
             self.hold.ref, self.hold.limit, self.hold.avoid = heading, limit, avoid
+            self.hold.KP, self.hold.KD = StraightHeading.KP * gain, StraightHeading.KD * gain
             self._plan = (linear, floor, ceiling, observation)
             return self._command()
 

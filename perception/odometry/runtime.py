@@ -160,9 +160,9 @@ class RobotOdometry:
         }
         return self.last
 
-    def note(self, **state):
-        """Record controller state; it rides along on the following trace rows."""
-        self._notes = {"note_at": round(time.time(), 3), **state}
+    def note(self, group, **state):
+        """Record a controller's latest state; it rides along on the following trace rows."""
+        self._notes = {**self._notes, group: {"at": round(time.time(), 3), **state}}
 
     def trace_since(self, after):
         return [row for row in list(self.trace) if row["t"] > after]

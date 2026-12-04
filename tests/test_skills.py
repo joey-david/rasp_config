@@ -249,3 +249,12 @@ class FollowLifecycleTests(unittest.TestCase):
 if __name__ == "__main__":
     unittest.main()
 
+
+
+class FollowExitTests(unittest.TestCase):
+    def test_exit_side_prefers_edge_then_bearing_motion_then_offset(self):
+        from skills.follow import _exit
+        moving_left = [(0.0, 0.3), (0.5, 0.1), (1.0, -0.1)]  # world bearing falling: walking left
+        self.assertEqual(_exit({"offset": 0.4, "at": 1.0}, moving_left)[:2], (1, "edge"))
+        self.assertEqual(_exit({"offset": 0.1, "at": 1.0}, moving_left)[:2], (-1, "motion"))
+        self.assertEqual(_exit({"offset": -0.05, "at": 1.0}, [(1.0, 0.0)])[:2], (-1, "offset"))

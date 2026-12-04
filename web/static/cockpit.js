@@ -502,6 +502,12 @@ async function loadProcedures(){
   if(!shownRun && data.history?.length) renderRun(data.history[0]);
 }
 
+async function markMoment(kind){
+  // Saves the last ~15 s on the robot (trace, motor log, frames) for later review.
+  const out = await post("/api/mark", {kind}).catch(e => ({error: String(e)}));
+  $("markNote").textContent = out.ok ? `saved ${out.mark}` : (out.error || "mark failed");
+}
+
 async function toggleProcedure(){
   if(procedureRunning){
     debugLog("procedure:stop-request", {});

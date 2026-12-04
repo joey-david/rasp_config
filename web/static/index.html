@@ -141,6 +141,17 @@
     <div id="procLiveGrid" class="tiles"></div>
   </section>
 
+  <section class="proc-section" aria-label="Mark a moment">
+    <div class="section-head">
+      <span class="section-title">Mark a moment</span>
+      <span id="markNote" class="muted"></span>
+    </div>
+    <div class="mark-row">
+      <button class="mini" onclick="markMoment('bump')" title="Save the last 15 s: it bumped into something">Bumped</button>
+      <button class="mini" onclick="markMoment('lost')" title="Save the last 15 s: it lost you when it should not have">Lost me</button>
+    </div>
+  </section>
+
   <section id="procResultCard" class="proc-section hide">
     <div class="section-head">
       <span id="procResultTitle" class="section-title">Result</span>

@@ -198,3 +198,6 @@ textarea{resize:vertical}
   .drawer{left:10px;right:10px;width:auto;bottom:112px;max-height:calc(100vh - 220px)}
   .err{bottom:112px}
 }
+
+.mark-row{display:flex;gap:.5rem;flex-wrap:wrap}
+.mark-row button{flex:1}

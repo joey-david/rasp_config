@@ -5,6 +5,7 @@ import os
 import signal
 import subprocess
 import threading
+from collections import deque
 import time
 from PIL import Image
 
@@ -23,6 +24,7 @@ GRAY_SIZE = (
     int(os.getenv("CAMERA_GRAY_HEIGHT", "240")),
 )
 GRAY_HZ = float(os.getenv("CAMERA_GRAY_HZ", "30"))
+RECENT_HZ = 5.0
 
 
 def clamp(v, lo, hi, default):
@@ -77,6 +79,7 @@ class Camera:
         self._thread = None
         self._gray_thread = None
         self._gray_id = 0  # frame id of the gray image waiting for on_gray
+        self._recent = deque(maxlen=80)  # (captured_at, jpeg) at RECENT_HZ, for operator marks
 
     def start(self):
         with self._cv:
@@ -219,6 +222,8 @@ class Camera:
                             self.gray_at = now
                             self._gray_source_at = now
                             self._gray_id = self.frame_id
+                        if not self._recent or now - self._recent[-1][0] >= 1 / RECENT_HZ:
+                            self._recent.append((now, cropped))
                         self._cv.notify_all()
             except Exception as e:
                 with self._cv:
@@ -255,6 +260,10 @@ class Camera:
 
     def snapshot(self, timeout=5):
         return self.snapshot_with_meta(timeout)[0]
+
+    def recent_frames(self):
+        with self._cv:
+            return list(self._recent)
 
     def latest_gray(self):
         with self._cv:

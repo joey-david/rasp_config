@@ -3,6 +3,7 @@
 import math
 import threading
 import time
+from collections import deque
 
 from perception.odometry.runtime import DEFAULT_WIDTH
 from perception.vision import DETECT_URL, box_center_x, detect_target, resolve_label
@@ -32,6 +33,13 @@ AVOID_MAX_HEIGHT = 0.45  # box height (fraction of frame) above which the target
 # After this many detections without the locked track, accept the target
 # under a new track id: the detector renumbers a person who was occluded.
 REACQUIRE_MISSES = 3
+# Steering strength while driving after a target, relative to straight
+# driving's heading hold, whose gentle gains let a walking person drift out
+# of frame. The full forward span is available for the wheel difference.
+FOLLOW_GAIN = 2.0
+EDGE_OFFSET = 0.3        # last seen this far from center: it left through that edge
+MIN_EXIT_RATE = 0.15     # rad/s of target bearing change that shows which way it went
+MAX_PREDICT = 0.6        # rad the pursuit aim may lead the last sighting by
 
 _stop = threading.Event()
 _state = SkillStatus({"running": False})
@@ -66,6 +74,25 @@ def _predicted_cx(robot, last_seen, fallback):
         return fallback
     cx = 0.5 + (last_seen["heading"] - heading) * robot.odometry.heading.fx_px / DEFAULT_WIDTH
     return min(1.0, max(0.0, cx))
+
+
+def _exit(last_seen, sightings):
+    """Which way (+1 right, -1 left) the target left the view, and why.
+
+    Its edge of exit when it was last seen near one; otherwise the way its
+    world bearing was moving (this cancels the robot's own turning); else
+    the side of center it was last seen on.
+    """
+    offset = last_seen["offset"]
+    rate = 0.0
+    recent = [(t, h) for t, h in sightings if last_seen["at"] - t <= 1.0]
+    if len(recent) >= 2 and recent[-1][0] - recent[0][0] >= 0.2:
+        rate = (recent[-1][1] - recent[0][1]) / (recent[-1][0] - recent[0][0])
+    if abs(offset) >= EDGE_OFFSET:
+        return (1 if offset > 0 else -1), "edge", rate
+    if abs(rate) >= MIN_EXIT_RATE:
+        return (1 if rate > 0 else -1), "motion", rate
+    return (1 if offset >= 0 else -1), "offset", rate
 
 
 def _forward_range(robot, max_forward=None):
@@ -121,6 +148,8 @@ def follow(
     steering = VisualTurnController(TURN_STOP_DEADBAND, alpha=0.72)
     steer = None
     last_seen = None  # {"heading", "at", "offset", "height"} in the tracker's world frame
+    sightings = deque(maxlen=12)  # (time, world heading) of recent sightings
+    exit_side = None  # (side, reason, bearing rate) once the target is lost
     misses = 0
     try:
         # Inside the try: a stop racing this start cancels the worker, and
@@ -154,17 +183,22 @@ def follow(
                     lost_for = time.monotonic() - last_seen["at"] if last_seen else None
                     pursuing = (lost_for is not None and lost_for < pursue_s and not stop_on_loss
                                 and last_seen["height"] < TARGET_HEIGHT)
+                    if last_seen and exit_side is None:
+                        exit_side = _exit(last_seen, sightings)
                     # Scan toward the side the target left from, measured on tracked heading.
-                    side = 1 if last_seen and last_seen["offset"] >= 0 else -1
+                    side = exit_side[0] if exit_side else 1
                     heading_now = robot.odometry.status().get("heading") if last_seen else None
                     swept = (math.degrees(side * (heading_now - last_seen["heading"]))
                              if last_seen and heading_now is not None else None)
                     scanning = not pursuing and not stop_on_loss and swept is not None and swept < scan_deg
                     if pursuing:
-                        # Head where the target was last seen. No detection backs
+                        # Head where the target should be by now: its last bearing,
+                        # carried on at the rate it was moving. No detection backs
                         # these commands, so the pursuit window bounds them.
                         min_fwd, max_fwd = _forward_range(robot, max_forward)
-                        steer.aim(last_seen["heading"], min_fwd, min_fwd, max_fwd, (max_fwd - min_fwd) / 2)
+                        lead = max(-MAX_PREDICT, min(MAX_PREDICT, exit_side[2] * lost_for))
+                        steer.aim(last_seen["heading"] + lead, min_fwd, min_fwd, max_fwd, max_fwd - min_fwd,
+                                  gain=FOLLOW_GAIN)
                     elif scanning:
                         steer.pause()
                         min_turn, _ = turn_bounds(robot, TURN_MIN, TURN_MAX)
@@ -182,8 +216,11 @@ def follow(
                         turn=steer.turn if pursuing else 0,
                         lost_s=round(lost_for, 2) if lost_for is not None else None,
                         last_seen_deg=_bearing_deg(robot, last_seen),
+                        exit_side=exit_side and ("right" if exit_side[0] > 0 else "left"),
+                        exit_reason=exit_side and exit_side[1],
                         **meta,
                     )
+                    _note(robot, _state.snapshot())
                     if stop_on_loss:
                         break
                     _stop.wait(max(0, period - (time.monotonic() - started)))
@@ -192,6 +229,7 @@ def follow(
                 if misses and det.get("track_id", track_id) != track_id:
                     meta["reacquired"] = True
                 misses = 0
+                exit_side = None
                 track_id = det.get("track_id", track_id)
                 cx = box_center_x(det["box"])
                 raw_offset = cx - 0.5
@@ -202,6 +240,7 @@ def follow(
                 if aim is not None:
                     last_seen = {"heading": aim, "at": time.monotonic(),
                                  "offset": round(raw_offset, 3), "height": round(box_height, 3)}
+                    sightings.append((last_seen["at"], aim))
                 min_turn, max_turn = turn_bounds(robot, TURN_MIN, TURN_MAX)
                 min_fwd, max_fwd = _forward_range(robot, max_forward)
                 base_linear = _linear(box_height, raw_offset, min_fwd, max_fwd)
@@ -227,7 +266,7 @@ def follow(
                         robot.movement.stop(source="follow")
                         result = None
                 elif base_linear > 0.0:
-                    span = (max_fwd - min_fwd) / 2
+                    span = max_fwd - min_fwd
                     # Aim at the world heading the target was seen at. The
                     # steering worker tracks it on scene points at camera rate
                     # until the next detection, so box latency does not lag steering.
@@ -235,7 +274,7 @@ def follow(
                         # Close up, the target itself fills the center and looms:
                         # only steer around obstacles while it is still small.
                         result = steer.aim(aim, base_linear, min_fwd, max_fwd, span, observation=meta,
-                                           avoid=box_height < AVOID_MAX_HEIGHT)
+                                           avoid=box_height < AVOID_MAX_HEIGHT, gain=FOLLOW_GAIN)
                         linear, turn = steer.linear, steer.turn
                         yaw_trim = turn
                     else:
@@ -271,6 +310,7 @@ def follow(
                     turn_reversal_held=not turn_allowed,
                     **meta,
                 )
+                _note(robot, _state.snapshot())
                 if veto and stop_on_loss:
                     break
                 _stop.wait(max(0, period - (time.monotonic() - started)))
@@ -285,6 +325,15 @@ def follow(
     return {"ok": bool(final.get("seen") and not final.get("veto") and not _stop.is_set()),
             "action": "follow", "cycles": loop, "track_id": track_id,
             "reason": final.get("veto") or final.get("error") or final.get("phase")}
+
+
+def _note(robot, state):
+    """Put this cycle's follow state on the odometry trace for later review."""
+    note = getattr(getattr(robot, "odometry", None), "note", None)
+    if note is not None:
+        note("follow", **{k: state.get(k) for k in (
+            "phase", "seen", "track_id", "raw_offset", "height", "linear", "turn", "veto",
+            "lost_s", "last_seen_deg", "exit_side", "exit_reason", "reacquired", "error")})
 
 
 def stop_follow():

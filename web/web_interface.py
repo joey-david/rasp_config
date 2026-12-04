@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from robot_api import robot
+from web.marks import KINDS as MARK_KINDS, save_mark
 from skills import emotes
 from skills.find import stop_find, status as find_status
 from skills.follow import follow, stop_follow, status as follow_status, is_running as follow_running
@@ -258,6 +259,12 @@ class Handler(BaseHTTPRequestHandler):
                                        b.get("linear", 0), b.get("angular", 0), source="http")
             return self.send(409 if out.get("error") or out.get("stale") else 200, out)
         if p == "/motion/stop": return self.send(200, robot.operator_stop(b.get("seq"), "http"))
+        if p == "/api/mark":
+            if b.get("kind") not in MARK_KINDS:
+                return self.send(400, {"error": f"kind must be one of {sorted(MARK_KINDS)}"})
+            return self.send(200, save_mark(robot, b["kind"], lambda: {
+                "follow": follow_status(), "procedure": procedure_status(),
+                "find": find_status(), "detections": robot.perception.status()}))
         if p == "/camera/settings":
             robot.apply_camera_settings(**b)
             return self.send(200, robot.status())
