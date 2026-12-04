@@ -142,6 +142,9 @@ class StraightHeading:
     # +-16 deg; 10 / 8 held a 3 s leg within +-6 deg.
     KP, KD, KI = 10.0, 8.0, 20.0
     LEARN_BAND = 0.1  # rad; larger errors come from new aims, not wheel imbalance
+    # Lock the heading to hold only once a turn has died down: locking mid-spin
+    # (W right after D) made the hold yank the robot back past where it settled.
+    SETTLE_RATE = 0.3  # rad/s
     # Seconds to contact (see perception/odometry/looming.py). Open floor
     # never read below 2.6 s; collisions fell to ~1 s.
     AVOID_TTC, WALL_TTC, OPEN_MARGIN = 1.8, 1.5, 0.8
@@ -179,6 +182,8 @@ class StraightHeading:
         if not sample.get("heading_fresh") or not 0 <= now - frame_at <= 0.2:
             return _clip(self.bias, self.limit)
         if self.ref is None:
+            if abs(sample.get("heading_rate", 0.0)) > self.SETTLE_RATE:
+                return _clip(self.bias, self.limit)  # still turning: balance only
             self.ref = sample["heading"]
         error = sample["heading"] - (self.ref + self._detour(sample, now))  # radians, + = right of aim
         if self.last_frame is not None and frame_at != self.last_frame and abs(error) < self.LEARN_BAND:
@@ -206,13 +211,17 @@ class TurnRate:
     """
 
     KI = 25.0  # power % per (rad/s error * s)
+    # A turn while driving adds to forward power, which already rolls: start
+    # small and stay bounded. Carrying the last such turn's power over (54 %
+    # once) made a tap of D while driving spin at 4.5 rad/s.
+    MOVING_START, MOVING_MAX = 8.0, 25.0
 
     def __init__(self, robot, sign, moving, start_power):
         self.robot, self.sign, self.moving = robot, sign, moving
         # A pivot must clear breakaway from rest, even if the last one ended
-        # lower once spinning; a turn while driving adds to forward power.
+        # lower once spinning.
         self.floor = 0.0 if moving else float(turn_bounds(robot)[0])
-        self.power = max(self.floor, float(start_power or 0.0))
+        self.power = self.MOVING_START if moving else max(self.floor, float(start_power or 0.0))
         self.started = time.monotonic()
         self.last_frame = None
         self.rate = 0.0
@@ -232,7 +241,7 @@ class TurnRate:
                 error = self.target(now) - self.rate
                 self.power += self.KI * error * (frame_at - self.last_frame)
             self.last_frame = frame_at
-        self.power = max(self.floor - 8.0, min(100.0, self.power))
+        self.power = max(self.floor - 8.0, min(self.MOVING_MAX if self.moving else 100.0, self.power))
         if hasattr(self.robot, "odometry"):
             self.robot.odometry.note("turn", target=round(self.sign * self.target(now), 2),
                                      rate=round(self.sign * self.rate, 2), power=round(self.sign * self.power, 1))

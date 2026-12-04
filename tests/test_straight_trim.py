@@ -63,6 +63,15 @@ class StraightHeadingTests(unittest.TestCase):
         self.assertEqual(robot.power_gauge.learned, (heading.bias, "forward"))
         self.assertEqual(StraightHeading(robot, reverse=True).bias, -2.0)
 
+    def test_waits_for_a_turn_to_settle_before_locking_the_heading(self):
+        heading = StraightHeading(type("Robot", (), {})())
+        now = time.time()
+        spinning = dict(heading_fresh=True, heading=0.3, heading_rate=2.5, frame_at=now)
+        self.assertEqual(heading.trim(spinning, now=now), 0.0)  # balance only, no pull-back
+        self.assertIsNone(heading.ref)
+        heading.trim(dict(spinning, heading=0.5, heading_rate=0.1), now=now)
+        self.assertEqual(heading.ref, 0.5)  # held where it settled
+
 
 class SteerRobot:
     def __init__(self):

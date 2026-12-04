@@ -34,9 +34,10 @@ AVOID_MAX_HEIGHT = 0.45  # box height (fraction of frame) above which the target
 # under a new track id: the detector renumbers a person who was occluded.
 REACQUIRE_MISSES = 3
 # Steering strength while driving after a target, relative to straight
-# driving's heading hold, whose gentle gains let a walking person drift out
-# of frame. The full forward span is available for the wheel difference.
-FOLLOW_GAIN = 2.0
+# driving's heading hold. 1x with half the forward span let a walking person
+# drift out of frame; 2x with the full span whipped the robot around.
+FOLLOW_GAIN = 1.4
+STEER_SHARE = 0.75  # share of the forward span usable as wheel difference
 EDGE_OFFSET = 0.3        # last seen this far from center: it left through that edge
 MIN_EXIT_RATE = 0.15     # rad/s of target bearing change that shows which way it went
 MAX_PREDICT = 0.6        # rad the pursuit aim may lead the last sighting by
@@ -197,8 +198,8 @@ def follow(
                         # these commands, so the pursuit window bounds them.
                         min_fwd, max_fwd = _forward_range(robot, max_forward)
                         lead = max(-MAX_PREDICT, min(MAX_PREDICT, exit_side[2] * lost_for))
-                        steer.aim(last_seen["heading"] + lead, min_fwd, min_fwd, max_fwd, max_fwd - min_fwd,
-                                  gain=FOLLOW_GAIN)
+                        steer.aim(last_seen["heading"] + lead, min_fwd, min_fwd, max_fwd,
+                                  STEER_SHARE * (max_fwd - min_fwd), gain=FOLLOW_GAIN)
                     elif scanning:
                         steer.pause()
                         min_turn, _ = turn_bounds(robot, TURN_MIN, TURN_MAX)
@@ -266,7 +267,7 @@ def follow(
                         robot.movement.stop(source="follow")
                         result = None
                 elif base_linear > 0.0:
-                    span = max_fwd - min_fwd
+                    span = STEER_SHARE * (max_fwd - min_fwd)
                     # Aim at the world heading the target was seen at. The
                     # steering worker tracks it on scene points at camera rate
                     # until the next detection, so box latency does not lag steering.
