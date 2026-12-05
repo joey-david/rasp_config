@@ -34,7 +34,7 @@ class CockpitContractTests(unittest.TestCase):
         self.assertEqual(referenced - set(self.dom.ids), set())
 
     def test_primary_controls_are_native_and_stably_addressable(self):
-        for element_id in ("findBtn", "followBtn", "gotoBtn", "pushBtn", "autonomyBtn"):
+        for element_id in ("shutter", "gaugeBtn", "autonomyBtn"):
             tag, attrs = self.dom.controls[element_id]
             self.assertEqual(tag, "button")
             self.assertTrue(attrs.get("onclick") or attrs.get("data-action"))

@@ -90,6 +90,8 @@ def serve(args):
     detector = ObjectYolo(args.model, args.imgsz, args.conf, args.device)
 
     class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"  # keep the robot's connection open between frames
+
         def log_message(self, *_):
             pass
 

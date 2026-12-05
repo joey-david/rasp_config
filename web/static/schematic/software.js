@@ -55,7 +55,7 @@
         ['Stream / Stills', '640×480 @ 30 fps MJPEG · 2592×1944 JPEG stills (q=95)'],
         ['Grayscale Feed', '320×240 @ 15 Hz (CAMERA_GRAY_HZ) via OpenCV'],
         ['Visual Odometry', '160×120 gray (fx_px=48.5, angular_sign=-1, min_score=0.08)'],
-        ['Live Tuning', 'fps (1–30), hflip, vflip, digital crop (resets edge baseline)']
+        ['Live Tuning', 'fps (1–30), hflip, vflip (resets edge baseline); zoom, photo and video while still']
       ],
       jumps: [['wiring/cam', 'View camera wiring →']]
     },
@@ -294,7 +294,7 @@
     <text x="390" y="121" text-anchor="middle" class="sw-signal-sub">Feedback arrives in the next image after the command stops.</text>
     </svg></div>
     <ol class="sw-stages">
-    <li><b>Pi · Acquire</b>Wait for a JPEG with a higher frame ID. The Pi stamps it after parsing and cropping. Exposure and camera buffering precede this stamp.</li>
+    <li><b>Pi · Acquire</b>Wait for a JPEG with a higher frame ID. The Pi stamps it after parsing. Exposure and camera buffering precede this stamp.</li>
     <li><b>Mac → Pi · Detect</b>POST that JPEG to <code>/detect</code>. Pick the matching label with the highest score minus 0.35 × distance from the previous center. A miss or request error stops motion for this cycle.</li>
     <li><b>Pi · Steer</b>Subtract 0.5 from the normalized box center. Smooth the result, check its sign, then convert it to angular duty. Follow also uses box height to choose forward duty.</li>
     <li><b>L0 → L1 · Apply</b>Check forward safety, mix and cap wheel duties, request 80 ms of movement, then command zero. A stop request can shorten the pulse. The next detection starts after the pulse.</li>

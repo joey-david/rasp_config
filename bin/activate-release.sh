@@ -17,6 +17,7 @@ exec 9>"$base/activate.lock"
 flock -n 9 || { echo 'Another release is activating' >&2; exit 1; }
 cd "$release"
 /usr/bin/python3 -m compileall -q autonomy hardware mischief_common perception skills web robot_api.py
+native/build.sh  # the C++ tracker; odometry falls back to Python without it
 /usr/bin/python3 -c 'import cv2, lgpio, numpy, yaml, PIL'
 
 current="$base/current"

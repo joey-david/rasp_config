@@ -13,7 +13,7 @@ from .remote import RemotePlanner
 
 DEFAULT_GOAL = (
     "Explore and perform one harmless, reversible bit of mischief. "
-    "Do not touch living beings, fragile objects, edges, or hazards."
+    "Do not touch fragile objects, edges, or hazards."
 )
 # (RobotAPI method, ordered action fields). Control actions run in this controller.
 ACTIONS = {

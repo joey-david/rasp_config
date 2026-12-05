@@ -11,7 +11,7 @@ cd "$(dirname "$0")/.."
 base="$PI_DIR/.local/share/mischief-bot"
 release=$(ssh "$PI_HOST" "mkdir -p '$base/releases' && mktemp -d '$base/releases/$(git rev-parse --short HEAD).XXXXXXXX'")
 rsync -az --exclude='__pycache__/' --exclude='*.pyc' --exclude='odometry/angular_*/' \
-  autonomy calibrations hardware mischief_common perception skills systemd web \
+  autonomy calibrations hardware mischief_common native perception skills systemd web \
   requirements.txt robot_api.py bin/activate-release.sh "$PI_HOST:$release/"
 
 # Supply sudo's input on stdin so the password stays out of the remote command.

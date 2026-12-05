@@ -51,9 +51,10 @@ class HeadingTracker:
         cx = (self.width - 1) / 2
         before = (self.key_pts[:, 0] - cx) / self.fx_px
         change = (self.pts[:, 0] - cx) / self.fx_px - before
-        # Theil-Sen slope over random point pairs, then a median intercept.
-        rng = np.random.default_rng(0)
-        i, j = rng.integers(0, len(before), (2, 200))
+        # Theil-Sen slope over every point pair, then a median intercept. A
+        # random subset of pairs moved the end heading of one drive by 30 deg
+        # from seed to seed; all pairs (at most ~7000) cost about a millisecond.
+        i, j = np.triu_indices(len(before), 1)
         keep = np.abs(before[i] - before[j]) > 0.05
         slope = float(np.median((change[i] - change[j])[keep] / (before[i] - before[j])[keep])) if keep.any() else 0.0
         residual = change - slope * before

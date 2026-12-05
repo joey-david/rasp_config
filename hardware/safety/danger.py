@@ -81,6 +81,12 @@ def band_rates(before, after, dt):
     return rates
 
 
+def _band_rates(before, after, dt):
+    # The C++ port where built (the Pi): same corners and fits, about 2x faster.
+    from perception.odometry import native
+    return (native.band_rates if native.load() else band_rates)(before, after, dt)
+
+
 def _median(values):
     values = [v for v in values if v is not None]
     return quantile(np.array(values), 0.5) if len(values) * 2 > SMOOTH_FRAMES else None
@@ -134,7 +140,7 @@ class EdgeDetector:
         rates = [None] * len(BANDS)
         if linear > 0 and prev is not None and 0 < frame_at - prev_at <= 0.2:
             try:
-                rates = band_rates(prev, small, frame_at - prev_at)
+                rates = _band_rates(prev, small, frame_at - prev_at)
             except Exception as exc:
                 self.last = self._result(True, f"compute error: {exc}")
                 return self.last

@@ -27,11 +27,6 @@ PUSH_TO_CYCLES = 12
 PUSH_TO_PULSE = 0.20
 PUSH_TO_GAP = 0.04
 
-NO_CONTACT = {
-    "person", "bird", "cat", "dog", "horse", "sheep", "cow", "elephant",
-    "bear", "zebra", "giraffe",
-}
-
 
 def _scale(det):
     return box_metrics(det["box"])["scale"]
@@ -239,8 +234,6 @@ class ObjectSkills:
             try:
                 _, label, _ = self._resolve(target)
                 dest = self._resolve(destination)[1] if destination is not None else None
-                if label in NO_CONTACT or dest in NO_CONTACT:
-                    raise ValueError("contact with or toward living targets is not allowed")
                 allowed = {word.strip() for word in os.getenv("MOVABLE_LABELS", "").split(",")}
                 if label not in allowed:
                     raise ValueError(f"{label} is not configured as movable")

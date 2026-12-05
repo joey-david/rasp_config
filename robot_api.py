@@ -176,8 +176,10 @@ class RobotAPI:
         return out
 
     def _velocity(self, linear, angular, source="unknown", observation=None):
-        if not command_allowed(self, linear, angular):
-            veto = safety_status()["last_veto"]
+        veto = (linear or angular) and self.camera.motion_veto()
+        if not veto and not command_allowed(self, linear, angular):
+            veto = safety_status()["last_veto"] or "safety veto"
+        if veto:
             self._last_trace_command = None
             out = self.motion.set_velocity(linear, angular, source=source, action_id=self.owner.generation, veto=veto, observation=observation)
             return {**out, "ok": False, "veto": veto}
@@ -236,7 +238,8 @@ class RobotAPI:
             return self.drive_status(stale=True)
         self.control = {"mode": "manual", "keys": "", "source": source}
         linear = (float(left) + float(right)) / 2
-        if command_allowed(self, linear, (float(left) - float(right)) / 2):
+        camera_veto = (float(left) or float(right)) and self.camera.motion_veto()
+        if not camera_veto and command_allowed(self, linear, (float(left) - float(right)) / 2):
             self.motion.tank(left, right, source=source, action_id=self.owner.generation)
         else:
             self._safety_stop()

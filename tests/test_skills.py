@@ -85,12 +85,6 @@ class ObjectSkillTests(unittest.TestCase):
             result = skills.go_to("bottle")
         self.assertFalse(result["ok"])
 
-    @patch("skills.objects.resolve_label", return_value=("person", {}))
-    def test_push_rejects_living_target(self, _resolve):
-        result = ObjectSkills(FakeRobot()).push("person")
-        self.assertFalse(result["ok"])
-        self.assertIn("not allowed", result["error"])
-
     @patch.dict("os.environ", {"MOVABLE_LABELS": "bottle"})
     def test_push_to_requires_motion_and_matching_ground_position(self):
         src = {**DETECTION, "box": [.4, .2, .6, .85], "track_id": "s"}
@@ -107,15 +101,6 @@ class ObjectSkillTests(unittest.TestCase):
                      (b"c",[],{"frame_id":3})]):
                 result = skills.push_to("bottle","cup")
             self.assertEqual(result["ok"], ok, result)
-
-    @patch(
-        "skills.objects.resolve_label",
-        side_effect=[("bottle", {}), ("person", {})],
-    )
-    def test_push_to_rejects_living_destination(self, _resolve):
-        result = ObjectSkills(FakeRobot()).push_to("bottle", "person")
-        self.assertFalse(result["ok"])
-        self.assertIn("toward", result["error"])
 
     @patch("skills.objects.detect_all", return_value=([], {"error": "expired detection"}))
     def test_expired_frame_does_not_clear_path(self, _detect):

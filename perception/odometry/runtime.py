@@ -14,6 +14,7 @@ from .angular import AngularSpeedEstimator
 from .heading import HeadingTracker
 from .looming import LoomingEstimator
 from .linear import LinearSpeedEstimator
+from . import native
 
 DEFAULT_FX_PX = float(os.environ.get("ODOMETRY_FX_PX", "48.5"))
 DEFAULT_MIN_SCORE = float(os.environ.get("ODOMETRY_MIN_SCORE", "0.08"))
@@ -29,6 +30,8 @@ class RobotOdometry:
         self.linear = LinearSpeedEstimator()
         self.heading = HeadingTracker(fx_px=fx_px)
         self.looming = LoomingEstimator()
+        # The same estimators in C++ where built (the Pi); see native.py.
+        self.native = native.Tracker(fx_px) if native.load() else None
         self._headings = deque(maxlen=60)  # (frame_id, heading): ~2 s at 30 Hz
         # Per-frame record for debugging drives (~15 s at 30 Hz), read via /api/trace.
         self.trace = deque(maxlen=450)
@@ -96,6 +99,8 @@ class RobotOdometry:
         self.linear.prev_t = None
         self.heading.restart()
         self.looming.reset()
+        if self.native:
+            self.native.restart()
         self._frame_id = None
         self.last = {"rad_s": 0.0, "fresh": False, "score": 0.0}
 
@@ -108,10 +113,13 @@ class RobotOdometry:
         started = time.perf_counter()
         gray = cv2.resize(gray, (DEFAULT_WIDTH, DEFAULT_HEIGHT), interpolation=cv2.INTER_AREA)
         self._frame_id = frame_id
-        angular = self.angular.update(gray, frame_at)
-        linear = self.linear.update(gray, frame_at)
-        tracked = self.heading.update(gray, frame_at) or {}
-        looming = self.looming.update(gray, frame_at) or {}
+        if self.native:
+            angular, linear, tracked, looming = self._native_update(gray, frame_at)
+        else:
+            angular = self.angular.update(gray, frame_at)
+            linear = self.linear.update(gray, frame_at)
+            tracked = self.heading.update(gray, frame_at) or {}
+            looming = self.looming.update(gray, frame_at) or {}
         if tracked.get("fresh"):
             self._headings.append((frame_id, self.heading.heading))
         # Heading in radians from tracked scene points; positive = turned right.
@@ -159,6 +167,19 @@ class RobotOdometry:
             "frame_at": frame_at,
         }
         return self.last
+
+    def _native_update(self, gray, frame_at):
+        """Run the C++ tracker and shape its result like the Python estimators'."""
+        o = self.native.update(gray, frame_at)
+        self.heading.heading = o.heading  # one source of truth for heading readers
+        ttc = [float(v) for v in o.ttc]
+        if not o.ready:
+            return None, None, {}, {"ttc": ttc, "fresh": False}
+        angular = {"rad_s": (o.dx / self.angular.fx_px) / o.dt, "dx": o.dx, "dt": o.dt, "score": o.angular_score}
+        linear = {"dy": o.dy, "dt": o.dt, "score": o.linear_score}
+        tracked = {"heading": o.heading, "rate": o.heading_rate, "dt": o.dt,
+                   "points": o.heading_points, "fresh": bool(o.heading_fresh)}
+        return angular, linear, tracked, {"ttc": ttc, "fresh": bool(o.ttc_fresh)}
 
     def note(self, group, **state):
         """Record a controller's latest state; it rides along on the following trace rows."""

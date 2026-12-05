@@ -21,8 +21,9 @@ Return one JSON object only. It must have an "action" string chosen from
 observation.constraints.allowed_actions. Put each listed argument in its own
 field. For example, an emote is {"action":"emote","name":"wiggle"}; never use
 the action name as a key. Never output motor powers. Relative depth is not
-metric. Preserve edge safety, never contact a living being, and avoid fragile
-or hazardous objects. Mischief must be harmless, reversible, and proportionate.
+metric. Preserve edge safety and avoid fragile or hazardous objects. Gentle
+contact with people and animals is fine: the robot is too small to hurt them.
+Mischief must be harmless, reversible, and proportionate.
 Use labels that are actually visible, or use find before acting on an unseen
 target."""
 

@@ -30,3 +30,4 @@ video/
 .config/
 .copilot/
 calibrations/odometry/**/footage*
+native/libmischief_track.so

@@ -4,6 +4,8 @@ import ipaddress
 import json
 import mimetypes
 from pathlib import Path
+import shutil
+import struct
 import signal
 import subprocess
 import sys
@@ -15,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from robot_api import robot
+from perception.camera import MEDIA_DIR
 from web.marks import KINDS as MARK_KINDS, save_mark
 from skills import emotes
 from skills.find import stop_find, status as find_status
@@ -120,6 +123,25 @@ def _signal_stop():
     emotes.stop_emote()
 
 
+def _camera_post(path, body):
+    """Zoom and photos need the robot still: they take the camera from
+    perception, and moving drops a zoom."""
+    if path == "/camera/view":
+        if body and (active_skill() or robot.motion.left or robot.motion.right):
+            return 409, {"error": "zoom in only while the robot is still"}
+        try:
+            return 200, {"camera": robot.camera.set_view(body or None, wait=4)}
+        except (KeyError, TypeError, ValueError):
+            return 400, {"error": "view needs numbers x, y and w (fractions of the frame)"}
+    if active_skill() or robot.motion.left or robot.motion.right:
+        return 409, {"error": "stop the robot first"}
+    try:
+        name = robot.camera.photo()
+    except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+        return 500, {"error": str(exc)}
+    return 200, {"name": name, "url": "/media/" + name}
+
+
 def handle_skill_post(path, body):
     if path == "/skill/stop":
         stop_all_skills()
@@ -203,6 +225,14 @@ def handle_skill_post(path, body):
 
 
 class Handler(BaseHTTPRequestHandler):
+    # Keep-alive: the cockpit's drive and state requests reuse one connection
+    # instead of a new TCP handshake each. Every reply then needs a length,
+    # or must close the connection (the streams).
+    protocol_version = "HTTP/1.1"
+    # Headers and body go out as two writes; without this, Nagle's algorithm
+    # holds the body for the client's delayed ACK (~40 ms per request).
+    disable_nagle_algorithm = True
+
     def log_message(self, *args): pass
 
     def accepts_control(self):
@@ -221,16 +251,29 @@ class Handler(BaseHTTPRequestHandler):
         if isinstance(body, (dict, list)): body = json.dumps(body).encode()
         elif isinstance(body, str): body = body.encode()
         self.send_response(code); self.send_header("Content-Type", ctype); self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        if code >= 400:  # a refused request's body may still be unread: don't reuse the connection
+            self.send_header("Connection", "close"); self.close_connection = True
         for k, v in (headers or {}).items(): self.send_header(k, str(v))
         self.end_headers(); self.wfile.write(body)
 
-    def send_static(self, name, ctype=None):
-        path = (STATIC_DIR / name).resolve()
-        if STATIC_DIR not in path.parents and path != STATIC_DIR:
+    def end_stream_headers(self):
+        # Streams have no length: the connection ends with them.
+        self.send_header("Connection", "close"); self.close_connection = True
+        self.end_headers()
+
+    def send_file(self, folder, name, ctype=None, headers=None):
+        path = (folder / name).resolve()
+        if folder not in path.parents or not path.is_file():
             return self.send_error(404)
-        if not path.is_file():
-            return self.send_error(404)
-        return self.send(200, path.read_bytes(), ctype or mimetypes.guess_type(path.name)[0] or "application/octet-stream")
+        self.send_response(200)
+        self.send_header("Content-Type", ctype or mimetypes.guess_type(path.name)[0] or "application/octet-stream")
+        self.send_header("Content-Length", str(path.stat().st_size))
+        self.send_header("Cache-Control", "no-store")
+        for k, v in (headers or {}).items(): self.send_header(k, str(v))
+        self.end_headers()
+        with path.open("rb") as f:
+            shutil.copyfileobj(f, self.wfile)  # videos can outgrow the Pi's memory
 
     def do_POST(self):
         if not self.accepts_control():
@@ -265,6 +308,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, save_mark(robot, b["kind"], lambda: {
                 "follow": follow_status(), "procedure": procedure_status(),
                 "find": find_status(), "detections": robot.perception.status()}))
+        if p in {"/camera/view", "/camera/photo"}:
+            return self.send(*_camera_post(p, b))
         if p == "/camera/settings":
             robot.apply_camera_settings(**b)
             return self.send(200, robot.status())
@@ -285,8 +330,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         p = urlparse(self.path).path
-        if p == "/": return self.send_static("index.html", "text/html; charset=utf-8")
-        if p.startswith("/static/"): return self.send_static(p.removeprefix("/static/"))
+        if p == "/": return self.send_file(STATIC_DIR, "index.html", "text/html; charset=utf-8")
+        if p.startswith("/static/"): return self.send_file(STATIC_DIR, p.removeprefix("/static/"))
+        if p.startswith("/media/"):
+            name = p.removeprefix("/media/")
+            return self.send_file(MEDIA_DIR.resolve(), name, headers={"Content-Disposition": f'attachment; filename="{name}"'})
         if p == "/api/emotes": return self.send(200, {"emotes": emotes.names()})
         if p == "/api/procedures":
             return self.send(200, {"procedures": list_procedures(), "status": procedure_status(), "history": procedure_history()})
@@ -324,18 +372,40 @@ class Handler(BaseHTTPRequestHandler):
             headers = {"X-Captured-At": captured_at, "X-Frame-Id": frame_id}
             return self.send(200, frame, "image/jpeg", headers) if frame else self.send_error(503, "No frame")
         if p == "/stream.mjpg": return self.stream()
+        if p == "/stream.h264": return self.video()
         if p == "/health":
             r = subprocess.run(["rpicam-hello", "--list-cameras"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=15)
             return self.send(200 if r.returncode == 0 else 503, (("ok\n" if r.returncode == 0 else "fail\n") + r.stdout.decode()), "text/plain; charset=utf-8")
         self.send_error(404)
 
+    def video(self):
+        self.send_response(200); self.send_header("Content-Type", "application/octet-stream"); self.send_header("Cache-Control", "no-store"); self.end_stream_headers()
+        for chunk in video_packets(robot.camera.video()):
+            try:
+                self.wfile.write(chunk)
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError): return
+
     def stream(self):
-        self.send_response(200); self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame"); self.send_header("Cache-Control", "no-store"); self.end_headers()
+        self.send_response(200); self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame"); self.send_header("Cache-Control", "no-store"); self.end_stream_headers()
         for frame in robot.camera.frames():
             try:
                 self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\n" + f"Content-Length: {len(frame)}\r\n\r\n".encode() + frame + b"\r\n")
                 self.wfile.flush()
             except (BrokenPipeError, ConnectionResetError): return
+
+
+# Each cockpit video frame: payload length, keyframe flag, and the zoom region
+# (x, y, w as fractions of the full view; w = 0 for the live full view), then
+# the H.264 Annex B bytes. The region travels with its frame, so the cockpit
+# never draws a frame with the wrong zoom.
+VIDEO_HEADER = struct.Struct(">IBfff")
+
+
+def video_packets(frames):
+    for key, view, packet in frames:
+        x, y, w = view or (0.0, 0.0, 0.0)
+        yield VIDEO_HEADER.pack(len(packet), key, x, y, w) + packet
 
 
 def shutdown(*_):

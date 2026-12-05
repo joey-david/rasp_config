@@ -1,8 +1,10 @@
 """Reusable Pi-side vision helpers backed by the PC detector."""
 from concurrent.futures import Future
 from contextlib import contextmanager
+import http.client
 import json
 import io
+import socket
 import os
 import threading
 import time
@@ -61,23 +63,54 @@ def _jpeg_size(frame):
         return None
 
 
+class _Detector:
+    """One kept-open connection to the detector. Resolving the Mac's .local name
+    took 36 ms a request and a new TCP connection a few more; both happen once
+    now, and again only after an error."""
+
+    def __init__(self):
+        self.conn = None
+
+    def post(self, url, body, headers, timeout):
+        parts = urllib.parse.urlsplit(url)
+        for attempt in (0, 1):
+            if self.conn is None:
+                ip = socket.getaddrinfo(parts.hostname, parts.port or 80, socket.AF_INET, socket.SOCK_STREAM)[0][4][0]
+                self.conn = http.client.HTTPConnection(ip, parts.port or 80, timeout=timeout)
+            self.conn.timeout = timeout
+            if self.conn.sock is not None:
+                self.conn.sock.settimeout(timeout)
+            try:
+                self.conn.request("POST", parts.path, body=body, headers={**headers, "Host": parts.netloc})
+                response = self.conn.getresponse()
+                return json.loads(response.read().decode())
+            except (OSError, http.client.HTTPException) as exc:
+                self.conn.close()
+                self.conn = None
+                # A dropped idle connection gets one retry; a timeout does not.
+                if attempt or isinstance(exc, TimeoutError):
+                    raise
+
+
+_detector = _Detector()
+
+
 def _post_jpeg(robot, url, timeout, frame, captured_at, frame_id):
     if not frame:
         return None, [], {"error": "no frame"}
     image_size = _jpeg_size(frame)
 
-    req = urllib.request.Request(url, data=frame, method="POST", headers={
+    headers = {
         "Content-Type": "image/jpeg",
         "X-Captured-At": str(captured_at),
         "X-Frame-Id": str(frame_id),
-    })
+    }
     request_started = time.time()
     frame_age = request_started - captured_at
     if not 0 <= frame_age < timeout:
         return None, [], {"error": "expired camera frame", "frame_id": frame_id}
     deadline = time.monotonic() + timeout - frame_age
-    with urllib.request.urlopen(req, timeout=timeout - frame_age) as response:
-        out = json.loads(response.read().decode())
+    out = _detector.post(url, frame, headers, timeout - frame_age)
     request_done = time.time()
     if time.monotonic() >= deadline:
         return None, [], {"error": "expired detection", "frame_id": frame_id}

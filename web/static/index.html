@@ -4,186 +4,135 @@
 <title>Mischief Bot</title>
 <link rel="stylesheet" href="/static/style.css">
 
-<img id="stream" class="stream" src="/stream.mjpg" alt="Robot camera stream">
+<!-- One surface over the camera. Status sits top left, view tools top right,
+     and one console at the bottom: pick a mode, then its one action button
+     does it. That button turns into Stop while anything runs. -->
+<canvas id="backdrop" class="backdrop" aria-hidden="true"></canvas>
+<canvas id="stream" class="stream" role="img" aria-label="Robot camera stream"
+     title="Scroll to zoom, drag to look around, double-click to reset"></canvas>
 <canvas id="overlay"></canvas>
 <div class="shade"></div>
 
-<header class="topbar">
-  <div class="hud" aria-label="drive state">
-    <div class="wasd" aria-hidden="true">
-      <div id="mode" class="mode">idle</div>
-      <span></span><span id="hw" class="key">W</span><span></span>
-      <span id="ha" class="key">A</span><span id="hs" class="key">S</span><span id="hd" class="key">D</span>
-    </div>
+<div class="side left">
+  <button id="island" class="status glass" aria-expanded="false" onclick="toggleIsland()" title="Show or hide telemetry">
+    <span class="status-line">
+      <span id="safetyDot" class="dot"></span>
+      <span id="safetyText" class="status-safety">Safety</span>
+      <span class="keys" aria-hidden="true"><i id="hw">↑</i><i id="ha">←</i><i id="hs">↓</i><i id="hd">→</i></span>
+      <span id="mode" class="status-mode">idle</span>
+    </span>
+    <span class="status-more">
+      <span class="stat"><b id="wheels">0 / 0</b><small>Wheels, %</small></span>
+      <span class="stat"><b id="minPower">35%</b><small>Lowest moving power</small></span>
+      <span class="stat"><b id="heading">–</b><small><span id="headingDot" class="dot"></span>Heading</small></span>
+      <span class="stat"><b id="balance">0.0</b><small>Wheel balance</small></span>
+      <span class="stat wide"><b id="vision">waiting</b><small><span id="visionDot" class="dot"></span>Vision</small></span>
+    </span>
+  </button>
 
-    <div class="telemetry">
-      <div class="metric">
-        <span class="label">Wheels</span>
-        <span class="value mono"><span id="left">0%</span><span class="sep">/</span><span id="right">0%</span></span>
-      </div>
-      <div class="metric">
-        <span class="label">Floor</span>
-        <span id="minPower" class="value mono">35%</span>
-      </div>
-      <div class="metric">
-        <span class="label"><span id="headingDot" class="dot"></span>Heading</span>
-        <span id="heading" class="value mono">–</span>
-      </div>
-      <div class="metric">
-        <span class="label">Balance</span>
-        <span id="balance" class="value mono" title="Learned wheel balance for straight travel (+ = left wheel faster)">0.0</span>
-      </div>
-      <div class="metric metric-vision">
-        <span class="label"><span id="visionDot" class="dot"></span>Vision</span>
-        <span id="vision" class="value mono">waiting</span>
-      </div>
-    </div>
-  </div>
-
-  <div class="top-actions">
-    <div id="safetyBadge" class="status-pill" aria-live="polite">
-      <span class="dot"></span><span id="safetyText">Safety</span>
-    </div>
-    <label class="toggle-pill" title="Toggle detection overlay">
-      <input id="showDetections" type="checkbox" checked>
-      <span>Overlay</span>
-    </label>
-    <button class="ghost icon-btn" onclick="document.documentElement.requestFullscreen?.()" aria-label="Toggle fullscreen" title="Fullscreen">⛶</button>
-  </div>
-</header>
-
-<aside id="drawer" class="drawer" aria-label="Controls and settings">
-  <div class="drawer-head">
-    <h2>Controls</h2>
-    <button class="close-btn" onclick="toggleDrawer('drawer')" aria-label="Close menu">✕</button>
-  </div>
-
-  <section class="card">
-    <h3>Drive</h3>
-    <label class="field">
-      <span class="field-meta"><span class="label">Manual power</span><span id="powerOut" class="value mono">70%</span></span>
-      <input id="power" type="range" min="0" max="100" value="70">
-    </label>
-    <label class="field row">
-      <span class="label">Emote</span>
-      <select id="emoteSelect" aria-label="Run emote">
-        <option value="">Loading…</option>
-      </select>
-    </label>
-    <button id="gaugeBtn" class="btn-subtle" data-action="power-gauge" onclick="runPowerGauge()">Calibrate min power</button>
-  </section>
-
-  <section class="card">
-    <h3>Camera</h3>
-    <label class="field">
-      <span class="field-meta"><span class="label">Crop</span><span id="cropOut" class="value mono">0%</span></span>
-      <input id="crop" type="range" min="0" max="75" value="0">
-    </label>
-    <label class="field row">
-      <span>Horizontal flip</span>
-      <input id="hflip" class="switch" type="checkbox">
-    </label>
-    <label class="field row">
-      <span>Vertical flip</span>
-      <input id="vflip" class="switch" type="checkbox">
-    </label>
-  </section>
-
-  <section class="card">
-    <h3>Push to</h3>
-    <label class="field row">
-      <span class="label">Destination</span>
-      <input id="pushDestination" data-testid="push-destination" type="text" value="bottle" autocomplete="off">
-    </label>
-    <button id="pushToBtn" class="btn-subtle" data-action="push-to" onclick="pushTargetTo()">Push target to destination</button>
-  </section>
-
-  <section class="card">
-    <h3>Autonomy</h3>
-    <label class="field"><span class="label">Routine</span>
-      <select id="autonomyRoutine"><option value="planner">Plan from goal</option><option value="greet">Find person and wiggle once</option></select>
-    </label>
-    <label class="field">
-      <span class="label">Goal</span>
-      <textarea id="autonomyGoal" data-testid="autonomy-goal" rows="3">Explore and perform one harmless, reversible bit of mischief.</textarea>
-    </label>
-    <button id="autonomyBtn" class="btn-accent" data-action="autonomy" onclick="toggleAutonomy()">Start</button>
-  </section>
-</aside>
-
-<!-- Test mode: an overlay on the live camera. Tests, their options and
-     readouts come from /api/procedures, so a new test needs no changes here. -->
-<div id="testMode" class="tm" hidden aria-label="Test mode">
-  <div class="tm-frame" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
-
-  <header class="tm-top">
-    <nav id="tmTests" class="tm-tests" aria-label="Tests"></nav>
-    <button class="tm-exit" onclick="setTestMode(false)" title="Leave test mode (Esc)">Done</button>
-  </header>
-
-  <section id="tmBrief" class="tm-brief">
+  <!-- Test mode: what to set up and the test's options. -->
+  <div class="tm-brief glass test-only">
     <p id="tmSetup" class="tm-setup"></p>
     <div id="tmOptions" class="tm-options"></div>
-  </section>
+    <button class="quiet" onclick="toggleRuns()">Past runs</button>
+  </div>
+  <ol id="tmRuns" class="tm-runs glass" hidden></ol>
+</div>
 
-  <aside id="tmReadouts" class="tm-readouts" aria-live="polite">
+<div class="side right">
+  <div class="tools glass">
+    <button id="boxesBtn" class="tool" aria-pressed="true" onclick="toggleBoxes()" title="Detection boxes">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3"/><rect x="8.5" y="8.5" width="7" height="7" rx="1"/></svg>
+    </button>
+    <button id="zoomPill" class="tool zoom" onclick="toggleZoom()" title="Zoom (scroll on the image for more)">1×</button>
+    <button class="tool" onclick="toggleFullscreen()" title="Full screen">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg>
+    </button>
+  </div>
+
+  <aside id="tmReadouts" class="tm-readouts glass test-only" aria-live="polite">
     <div class="tm-readouts-head">
       <span id="tmReadoutsTitle"></span>
-      <button id="tmCopy" class="tm-quiet" onclick="copyProcResult()" title="Copy the full result as JSON" hidden>Copy</button>
+      <button id="tmCopy" class="quiet" onclick="copyProcResult()" title="Copy the full result as JSON" hidden>Copy</button>
     </div>
     <div id="tmReadoutGrid" class="tm-grid"></div>
     <p id="tmNote" class="tm-note"></p>
   </aside>
-
-  <footer class="tm-bottom">
-    <button class="tm-mark bump" onclick="markMoment('bump')" title="Save the last 15 s for review">
-      <span class="tm-mark-label">Bumped</span><kbd>B</kbd>
-    </button>
-
-    <div class="tm-center">
-      <button id="tmRun" class="tm-run" onclick="toggleProcedure()">
-        <span class="tm-rec" aria-hidden="true"></span><span id="tmRunLabel">Run</span>
-      </button>
-      <div class="tm-meter" aria-hidden="true"><span id="tmProgress"></span></div>
-      <button class="tm-quiet" onclick="toggleRuns()">Past runs</button>
-    </div>
-
-    <button class="tm-mark lost" onclick="markMoment('lost')" title="Save the last 15 s for review">
-      <span class="tm-mark-label">Lost me</span><kbd>L</kbd>
-    </button>
-  </footer>
-
-  <ol id="tmRuns" class="tm-runs" hidden></ol>
-  <div id="tmToast" class="tm-toast" role="status" aria-live="polite"></div>
 </div>
 
-<div id="err" class="err hide" role="status" aria-live="polite"></div>
+<footer class="dock">
+  <div id="err" class="notice hide" role="status" aria-live="polite"></div>
+  <div id="tmToast" class="notice toast" role="status" aria-live="polite"></div>
+  <button id="recTimer" class="rec-timer" hidden onclick="toggleRecording()" title="Stop recording"><i></i><span id="recTime">0:00</span></button>
 
-<main class="bar" tabindex="0">
-  <label class="target-field">
-    <span class="target-icon" aria-hidden="true">◎</span>
-    <input id="skillTarget" data-testid="skill-target" type="text" value="person" autocomplete="off" spellcheck="false" aria-label="Skill target" placeholder="target…">
-  </label>
+  <nav id="tmTests" class="tests test-only" aria-label="Tests"></nav>
 
-  <div class="seg-group" role="group" aria-label="Tracking skills">
-    <button id="lockBtn" class="seg" data-testid="lock-on-button" data-action="lock-on" onclick="toggleLockTarget()">Lock</button>
-    <button id="findBtn" class="seg" data-testid="find-button" data-action="find" onclick="toggleFindTarget()">Find</button>
-    <button id="followBtn" class="seg" data-testid="follow-button" data-action="follow" onclick="toggleFollowTarget()">Follow</button>
+  <div class="prompt">
+    <span id="verb" class="verb"></span>
+    <input id="skillTarget" class="word" type="text" value="person" autocomplete="off" spellcheck="false" aria-label="Target">
+    <span class="to">to</span>
+    <input id="pushDestination" class="word dest" type="text" placeholder="anywhere" autocomplete="off" spellcheck="false" aria-label="Push destination">
   </div>
 
-  <div class="divider" aria-hidden="true"></div>
+  <div class="console glass">
+    <button id="thumb" class="thumb" onclick="openLastMedia()" title="Download the last photo or video again" disabled><img id="thumbImg" alt=""></button>
+    <button class="mark bump test-only" onclick="markMoment('bump')" title="Save the last 15 s for review (B)">Bumped</button>
 
-  <div class="seg-group" role="group" aria-label="Object skills">
-    <button id="gotoBtn" class="seg subtle" data-testid="go-to-button" data-action="go-to" onclick="runObjectSkill('go-to')">Go</button>
-    <button id="pushBtn" class="seg subtle" data-testid="push-button" data-action="push" onclick="runObjectSkill('push')">Push</button>
+    <nav id="modes" class="modes" aria-label="Mode"><span id="modeInd" class="mode-ind" aria-hidden="true"></span></nav>
+
+    <button id="shutter" class="act" data-kind="go" onclick="pressShutter()">
+      <span id="tmProgress" class="act-progress" aria-hidden="true"></span>
+      <span class="act-icon" aria-hidden="true"></span>
+      <span id="actLabel" class="act-label"></span>
+    </button>
+
+    <button class="mark lost test-only" onclick="markMoment('lost')" title="Save the last 15 s for review (L)">Lost me</button>
+    <button class="tool gear" onclick="toggleSheet(true)" title="Settings">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+    </button>
   </div>
+</footer>
 
-  <button class="danger" onclick="stopNow()">Stop</button>
+<!-- Settings rise out of the console. -->
+<div id="sheet" class="sheet" hidden>
+  <div class="scrim" onclick="toggleSheet(false)"></div>
+  <section class="panel glass" role="dialog" aria-label="Settings">
+    <header class="panel-head"><h2>Settings</h2><button class="quiet" onclick="toggleSheet(false)">Close</button></header>
 
-  <div class="divider" aria-hidden="true"></div>
+    <h3>Driving</h3>
+    <div class="group">
+      <label class="row slider">
+        <span>Power</span>
+        <input id="power" type="range" min="0" max="100" value="70">
+        <output id="powerOut">70%</output>
+      </label>
+      <button id="gaugeBtn" class="row action" onclick="runPowerGauge()">Measure lowest moving power</button>
+      <label class="row">
+        <span>Emote</span>
+        <select id="emoteSelect" aria-label="Run emote"><option value="">Loading…</option></select>
+      </label>
+    </div>
 
-  <button id="procToggleBtn" class="ghost" onclick="setTestMode(true)" title="Test mode (T)">Tests</button>
-  <button id="menuToggleBtn" class="ghost" data-action="settings" aria-label="Camera settings" onclick="toggleDrawer('drawer')">Menu</button>
-</main>
+    <h3>Camera</h3>
+    <div class="group">
+      <label class="row"><span>Flip horizontally</span><input id="hflip" class="switch" type="checkbox"></label>
+      <label class="row"><span>Flip vertically</span><input id="vflip" class="switch" type="checkbox"></label>
+    </div>
+    <p class="foot">Photos and sharp zoom need the robot to stand still. Video records what the screen shows.</p>
+
+    <h3>Autonomy</h3>
+    <div class="group">
+      <label class="row">
+        <span>Routine</span>
+        <select id="autonomyRoutine"><option value="planner">Plan from goal</option><option value="greet">Find a person and wiggle</option></select>
+      </label>
+      <label class="row stack">
+        <span>Goal</span>
+        <textarea id="autonomyGoal" rows="3">Explore and perform one harmless, reversible bit of mischief.</textarea>
+      </label>
+      <button id="autonomyBtn" class="row action" onclick="toggleAutonomy()">Start autonomy</button>
+    </div>
+  </section>
+</div>
 
 <script src="/static/cockpit.js"></script>
